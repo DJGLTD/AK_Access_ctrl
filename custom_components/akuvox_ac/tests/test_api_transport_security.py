@@ -25,7 +25,7 @@ class _Session:
         return _Response()
 
 
-def test_akuvox_client_honors_compatibility_tls_defaults_and_arguments(monkeypatch):
+def test_akuvox_client_forces_http_and_ignores_legacy_tls_arguments(monkeypatch):
     monkeypatch.setattr(api_module, "BasicAuth", lambda username, password: (username, password))
     default_api = AkuvoxAPI("intercom.local", username="installer", password="secret")
     strict_api = AkuvoxAPI("trusted.local", verify_ssl=True)
@@ -33,14 +33,14 @@ def test_akuvox_client_honors_compatibility_tls_defaults_and_arguments(monkeypat
         "intercom.local", use_https=False, verify_ssl=False
     )
 
-    assert default_api.use_https is True
-    assert default_api.verify_ssl is False
+    assert default_api.use_https is False
+    assert default_api.verify_ssl is True
     assert strict_api.verify_ssl is True
     assert explicit_api.use_https is False
-    assert explicit_api.verify_ssl is False
+    assert explicit_api.verify_ssl is True
 
 
-def test_akuvox_http_probe_is_skipped_when_credentials_are_configured(monkeypatch):
+def test_akuvox_probe_uses_http_with_credentials_by_default(monkeypatch):
     monkeypatch.setattr(api_module, "BasicAuth", lambda username, password: (username, password))
     session = _Session()
     api = AkuvoxAPI(
@@ -50,20 +50,19 @@ def test_akuvox_http_probe_is_skipped_when_credentials_are_configured(monkeypatc
     asyncio.run(api._ensure_detected())
 
     http_calls = [(url, kwargs) for url, kwargs in session.calls if url.startswith("http://")]
-    assert not http_calls
-    https_calls = [(url, kwargs) for url, kwargs in session.calls if url.startswith("https://")]
-    assert https_calls
-    assert all(kwargs.get("ssl") is False for _url, kwargs in https_calls)
+    assert http_calls
+    assert all(kwargs.get("auth") == ("installer", "secret") for _url, kwargs in http_calls)
+    assert all(not url.startswith("https://") for url, _kwargs in session.calls)
 
 
-def test_akuvox_http_auth_requires_explicit_insecure_opt_in(monkeypatch):
+def test_akuvox_http_credentials_cannot_be_disabled_by_legacy_setting(monkeypatch):
     monkeypatch.setattr(api_module, "BasicAuth", lambda username, password: (username, password))
     session = _Session()
     api = AkuvoxAPI(
         "intercom.local",
         username="installer",
         password="secret",
-        allow_insecure_http=True,
+        allow_insecure_http=False,
         session=session,
     )
 
@@ -72,6 +71,55 @@ def test_akuvox_http_auth_requires_explicit_insecure_opt_in(monkeypatch):
     http_calls = [(url, kwargs) for url, kwargs in session.calls if url.startswith("http://")]
     assert http_calls
     assert all(kwargs.get("auth") == ("installer", "secret") for _url, kwargs in http_calls)
+    assert all(not url.startswith("https://") for url, _kwargs in session.calls)
+
+
+def test_standard_api_requests_use_http_with_auth_even_for_legacy_tls_config(monkeypatch):
+    class Response:
+        status = 200
+        reason = "OK"
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def json(self, content_type=None):
+            return {"retcode": 0, "data": {"item": []}}
+
+        def raise_for_status(self):
+            return None
+
+    class Session:
+        def __init__(self):
+            self.calls = []
+
+        def get(self, url, **kwargs):
+            self.calls.append(("GET", url, kwargs))
+            return Response()
+
+        def post(self, url, **kwargs):
+            self.calls.append(("POST", url, kwargs))
+            return Response()
+
+    monkeypatch.setattr(api_module, "BasicAuth", lambda username, password: (username, password))
+    session = Session()
+    api = AkuvoxAPI(
+        "intercom.local",
+        port=443,
+        username="installer",
+        password="secret",
+        use_https=True,
+        allow_insecure_http=False,
+        session=session,
+    )
+
+    asyncio.run(api.user_list())
+
+    assert session.calls
+    assert all(url.startswith("http://intercom.local:80/") for _method, url, _kwargs in session.calls)
+    assert all(kwargs.get("auth") == ("installer", "secret") for _method, _url, kwargs in session.calls)
 
 
 def test_web_login_matches_current_akuvox_web_ui_protocol(monkeypatch):
@@ -120,8 +168,8 @@ def test_web_login_matches_current_akuvox_web_ui_protocol(monkeypatch):
     )
 
     assert cookie == "token=unit-test-token"
-    assert calls[0][0:2] == ("GET", "https://intercom.local:443/api/web/login/set")
-    assert calls[1][0:2] == ("POST", "https://intercom.local:443/api/web/login/login")
+    assert calls[0][0:2] == ("GET", "http://intercom.local:80/api/web/login/set")
+    assert calls[1][0:2] == ("POST", "http://intercom.local:80/api/web/login/login")
     submitted = calls[1][2]["json"]["data"]["password"]
     expected = base64.b64encode(
         f"{challenge}test-password".encode("utf-8")

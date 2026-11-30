@@ -30,7 +30,7 @@ README.md
 This integration supports **config flow** (Settings → Devices & services → Add Integration → search for *Akuvox Access Control*).
 Follow the on‑screen steps. See the in‑integration options and services for details.
 
-HTTPS is used by default for Akuvox and Hikvision devices. Certificate verification is disabled by default so locally issued and self-signed device certificates work without extra setup. Traffic remains encrypted, but the integration cannot verify the device identity; an on-path attacker could impersonate the device or alter traffic. Enable **Verify SSL** in the integration settings when the device presents a certificate trusted by Home Assistant. Existing entries retain their saved verification setting until changed in Options.
+Akuvox intercom API traffic uses HTTP on port 80. This matches the device API behavior and requires no certificate setup, but credentials and data travel unencrypted on the local network. Keep the intercom and Home Assistant on a trusted, access-controlled network. Hikvision cameras use their separate HTTPS settings described below.
 
 ### Hikvision ANPR cameras
 
