@@ -277,7 +277,7 @@ def test_normalize_user_set_preserves_face_url_field():
     assert normalized[0]["FaceRegisterStatus"] == "1"
 
 
-def test_face_upload_tries_http_device_endpoint_when_https_unavailable():
+def test_face_upload_uses_http_device_endpoint_only():
     import asyncio
 
     session = _FaceUploadSessionStub()
@@ -287,8 +287,9 @@ def test_face_upload_tries_http_device_endpoint_when_https_unavailable():
 
     assert result["path"] == "/mnt/Face/HA001.jpg"
     assert api._detected == (False, 80, True)
-    assert any(url.startswith("https://") for url in session.get_urls)
-    assert any(url.startswith("http://") for url in session.get_urls)
+    assert session.get_urls
+    assert all(url.startswith("http://") for url in session.get_urls)
+    assert all(url.startswith("http://") for url in session.post_urls)
     assert session.post_urls[0].startswith("http://")
     assert session.post_kwargs[0]["ssl"] is None
     assert "/api/filetool/import" in session.post_urls[0]
@@ -296,7 +297,7 @@ def test_face_upload_tries_http_device_endpoint_when_https_unavailable():
     assert session.post_kwargs[0]["headers"]["Content-Type"].startswith("multipart/form-data; boundary=")
 
 
-def test_face_upload_skips_tls_certificate_verification_by_default():
+def test_face_upload_does_not_fall_back_to_https():
     import asyncio
 
     session = _FaceUploadAllFailSessionStub()
@@ -309,21 +310,14 @@ def test_face_upload_skips_tls_certificate_verification_by_default():
     else:
         raise AssertionError("face_upload unexpectedly succeeded")
 
-    assert api.verify_ssl is False
     assert session.post_kwargs
-    https_posts = [
-        kwargs
-        for url, kwargs in zip(session.post_urls, session.post_kwargs)
-        if url.startswith("https://")
-    ]
-    assert https_posts
-    assert all(kwargs["ssl"] is False for kwargs in https_posts)
+    assert all(url.startswith("http://") for url in session.post_urls)
+    assert all(kwargs.get("ssl") is None for kwargs in session.post_kwargs)
     face_requests = [
         req for req in api.recent_requests(10) if req["diag_type"] == "upload:face"
     ]
-    https_face_requests = [req for req in face_requests if req["scheme"] == "https"]
-    assert https_face_requests
-    assert all(req["verify_ssl"] is False for req in https_face_requests)
+    assert face_requests
+    assert all(req["scheme"] == "http" for req in face_requests)
 
 
 def test_face_upload_uses_web_session_cookie_for_web_import_endpoint():
@@ -375,7 +369,7 @@ def test_face_upload_retries_expired_web_session():
     assert web_posts[1][1]["headers"]["Cookie"] == "token=fake2"
 
 
-def test_face_upload_supports_explicit_self_signed_certificate_opt_out():
+def test_face_upload_ignores_legacy_tls_options_and_remains_http_only():
     import asyncio
 
     session = _FaceUploadAllFailSessionStub()
@@ -390,13 +384,14 @@ def test_face_upload_supports_explicit_self_signed_certificate_opt_out():
     else:
         raise AssertionError("face_upload unexpectedly succeeded")
 
-    assert api._detected == (True, 443, False)
+    assert api._detected == (False, 80, True)
     assert session.post_kwargs
-    assert all(kwargs["ssl"] is False for kwargs in session.post_kwargs)
+    assert all(url.startswith("http://") for url in session.post_urls)
+    assert all(kwargs.get("ssl") is None for kwargs in session.post_kwargs)
     face_requests = [
         req for req in api.recent_requests(50) if req["diag_type"] == "upload:face"
     ]
-    assert all(req["verify_ssl"] is False for req in face_requests)
+    assert all(req["scheme"] == "http" for req in face_requests)
 
 
 def test_face_upload_infers_device_face_path_when_upload_response_has_no_path():

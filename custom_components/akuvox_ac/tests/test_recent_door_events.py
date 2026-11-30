@@ -61,7 +61,7 @@ async def test_doorlog_reauthenticates_once_when_web_session_has_expired():
 
 
 @pytest.mark.asyncio
-async def test_web_doorlog_request_uses_session_cookie_over_configured_https():
+async def test_web_doorlog_request_uses_session_cookie_over_http():
     class Response:
         async def __aenter__(self):
             return self
@@ -82,22 +82,22 @@ async def test_web_doorlog_request_uses_session_cookie_over_configured_https():
         verify_ssl=True,
         session=session,
     )
-    api._detected = (True, 443, True)
+    api._detected = (False, 80, True)
     api._web_login_cookie = AsyncMock(return_value="token=unit-test")
 
     result = await api._get_web_api("/api/web/doorlog/get/")
 
     assert result == payload(events(1))
     api._web_login_cookie.assert_awaited_once_with(
-        use_https=True,
-        port=443,
+        use_https=False,
+        port=80,
         verify=True,
     )
     url, = session.get.call_args.args
     request = session.get.call_args.kwargs
-    assert url == "https://example.invalid:443/api/web/doorlog/get/"
+    assert url == "http://example.invalid:80/api/web/doorlog/get/"
     assert request["headers"]["Cookie"] == "token=unit-test"
-    assert request["ssl"] is True
+    assert "ssl" not in request
     assert "auth" not in request
 
 
