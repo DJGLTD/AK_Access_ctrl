@@ -4,27 +4,12 @@
     "step": {
       "user": {
         "title": "Add an Akuvox device",
-        "description": "Enter connection details. Akuvox traffic uses HTTP on port 80; credentials and data are unencrypted on the local network.",
+        "description": "Enter connection details.",
         "data": {
           "device_name": "Device Name",
           "host": "IP Address",
           "device_type": "Device Type",
           "device_model": "Akuvox Model",
-          "username": "Username",
-          "password": "Password"
-        }
-      },
-      "hikvision": {
-        "title": "Add a Hikvision ANPR camera",
-        "description": "HTTPS is used by default. Certificate verification is disabled by default for self-signed devices; enable it when the camera certificate is trusted.",
-        "data": {
-          "device_name": "Device Name",
-          "host": "Camera Host",
-          "port": "Camera Port",
-          "use_https": "Use HTTPS",
-          "verify_ssl": "Verify SSL certificate",
-          "allow_insecure_http": "Allow insecure HTTP (not recommended)",
-          "channel": "Traffic Channel",
           "username": "Username",
           "password": "Password"
         }
@@ -44,8 +29,7 @@
           "device_model": "Akuvox Model",
           "participate_in_sync": "Participate in sync",
           "poll_interval": "Poll interval (seconds)",
-          "device_groups": "Sync groups for this device",
-          "verify_ssl": "Verify SSL certificate"
+          "device_groups": "Sync groups for this device"
         }
       }
     }

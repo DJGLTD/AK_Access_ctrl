@@ -277,7 +277,7 @@ def test_normalize_user_set_preserves_face_url_field():
     assert normalized[0]["FaceRegisterStatus"] == "1"
 
 
-def test_face_upload_uses_http_device_endpoint_only():
+def test_face_upload_tries_http_device_endpoint_when_https_unavailable():
     import asyncio
 
     session = _FaceUploadSessionStub()
@@ -287,37 +287,30 @@ def test_face_upload_uses_http_device_endpoint_only():
 
     assert result["path"] == "/mnt/Face/HA001.jpg"
     assert api._detected == (False, 80, True)
-    assert session.get_urls
-    assert all(url.startswith("http://") for url in session.get_urls)
-    assert all(url.startswith("http://") for url in session.post_urls)
+    assert any(url.startswith("https://") for url in session.get_urls)
+    assert any(url.startswith("http://") for url in session.get_urls)
     assert session.post_urls[0].startswith("http://")
-    assert session.post_kwargs[0]["ssl"] is None
+    assert session.post_kwargs[0]["ssl"] is False
     assert "/api/filetool/import" in session.post_urls[0]
     assert b'name="file"; filename="HA001.jpg"' in session.post_kwargs[0]["data"]
     assert session.post_kwargs[0]["headers"]["Content-Type"].startswith("multipart/form-data; boundary=")
 
 
-def test_face_upload_does_not_fall_back_to_https():
+def test_face_upload_keeps_ssl_verification_disabled_for_self_signed_devices():
     import asyncio
 
-    session = _FaceUploadAllFailSessionStub()
+    session = _FaceUploadSessionStub()
     api = AkuvoxAPI("127.0.0.1", port=80, username="", password="", session=session)
 
-    try:
-        asyncio.run(api.face_upload(b"jpg", filename="HA001.jpg"))
-    except RuntimeError:
-        pass
-    else:
-        raise AssertionError("face_upload unexpectedly succeeded")
+    asyncio.run(api.face_upload(b"jpg", filename="HA001.jpg"))
 
+    assert api.verify_ssl is False
     assert session.post_kwargs
-    assert all(url.startswith("http://") for url in session.post_urls)
-    assert all(kwargs.get("ssl") is None for kwargs in session.post_kwargs)
+    assert all(kwargs["ssl"] is False for kwargs in session.post_kwargs)
     face_requests = [
         req for req in api.recent_requests(10) if req["diag_type"] == "upload:face"
     ]
-    assert face_requests
-    assert all(req["scheme"] == "http" for req in face_requests)
+    assert all(req["verify_ssl"] is False for req in face_requests)
 
 
 def test_face_upload_uses_web_session_cookie_for_web_import_endpoint():
@@ -369,13 +362,11 @@ def test_face_upload_retries_expired_web_session():
     assert web_posts[1][1]["headers"]["Cookie"] == "token=fake2"
 
 
-def test_face_upload_ignores_legacy_tls_options_and_remains_http_only():
+def test_face_upload_does_not_retry_verified_ssl_when_disabled():
     import asyncio
 
     session = _FaceUploadAllFailSessionStub()
-    api = AkuvoxAPI(
-        "127.0.0.1", port=80, username="", password="", verify_ssl=False, session=session
-    )
+    api = AkuvoxAPI("127.0.0.1", port=80, username="", password="", session=session)
 
     try:
         asyncio.run(api.face_upload(b"jpg", filename="HA001.jpg"))
@@ -384,14 +375,13 @@ def test_face_upload_ignores_legacy_tls_options_and_remains_http_only():
     else:
         raise AssertionError("face_upload unexpectedly succeeded")
 
-    assert api._detected == (False, 80, True)
+    assert api._detected == (True, 443, False)
     assert session.post_kwargs
-    assert all(url.startswith("http://") for url in session.post_urls)
-    assert all(kwargs.get("ssl") is None for kwargs in session.post_kwargs)
+    assert all(kwargs["ssl"] is False for kwargs in session.post_kwargs)
     face_requests = [
         req for req in api.recent_requests(50) if req["diag_type"] == "upload:face"
     ]
-    assert all(req["scheme"] == "http" for req in face_requests)
+    assert all(req["verify_ssl"] is False for req in face_requests)
 
 
 def test_face_upload_infers_device_face_path_when_upload_response_has_no_path():

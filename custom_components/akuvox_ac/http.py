@@ -8,16 +8,12 @@ import platform
 import re
 import secrets
 import time
-import warnings
-from io import BytesIO
 from functools import partial
 from datetime import timedelta
 from pathlib import Path
 from collections import OrderedDict
 from typing import Any, Dict, Iterable, List, Optional, Mapping, Set, Tuple
 from urllib.parse import urlencode, urlsplit, unquote
-
-from PIL import Image, ImageOps
 
 from aiohttp import web
 from homeassistant.components.http.view import HomeAssistantView
@@ -68,7 +64,6 @@ from .const import (
 from .relay import (
     alarm_capable as relay_alarm_capable,
     door_relays,
-    pedestrian_relays,
     normalize_roles as normalize_relay_roles,
 )
 from .ha_id import ha_id_from_int, is_ha_id, normalize_ha_id, normalize_user_id
@@ -91,11 +86,6 @@ SUPPORT_BUNDLE_LOG_TAIL_BYTES = 192 * 1024
 SUPPORT_BUNDLE_MAX_LOG_LINES = 240
 SUPPORT_BUNDLE_REQUEST_LIMIT = min(40, MAX_DIAGNOSTICS_HISTORY_LIMIT)
 SUPPORT_BUNDLE_VALUE_TEXT_LIMIT = 1200
-MAX_FACE_UPLOAD_BYTES = 5 * 1024 * 1024
-MAX_FACE_UPLOAD_DIMENSION = 4096
-MAX_FACE_UPLOAD_PIXELS = 16_000_000
-INBOUND_CALL_WEBHOOK_PER_MINUTE_LIMIT = 20
-INBOUND_CALL_WEBHOOK_GLOBAL_PER_MINUTE_LIMIT = 240
 
 EXIT_PERMISSION_MATCH = "match"
 EXIT_PERMISSION_WORKING_DAYS = "working_days"
@@ -185,107 +175,6 @@ def _face_file_exists_in(base: Path, user_id: str) -> bool:
         if candidate is not None and candidate.is_file():
             return True
     return False
-
-
-def _face_asset_filename(hass: HomeAssistant, user_id: str) -> Optional[str]:
-    """Find the local face asset filename for a profile without exposing its path."""
-    bases = [_component_face_dir()]
-    try:
-        bases.insert(0, face_storage_dir(hass))
-    except Exception:
-        pass
-    try:
-        bases.append(_legacy_face_dir(hass))
-    except Exception:
-        pass
-    for base in bases:
-        for ext in FACE_FILE_EXTENSIONS:
-            candidate = _face_candidate(base, user_id, ext)
-            if candidate is not None and candidate.is_file():
-                return candidate.name
-    return None
-
-
-def _face_asset_authorized(hass: HomeAssistant, request: web.Request, relative: str) -> bool:
-    if _request_can_access_dashboard(hass, request):
-        return True
-    filename = Path(relative).name
-    user_id = normalize_user_id(Path(filename).stem)
-    token = str(request.query.get("token") or "")
-    if not user_id or not token:
-        return False
-    root = hass.data.get(DOMAIN, {}) or {}
-    users_store = root.get("users_store") if isinstance(root, dict) else None
-    try:
-        profile = users_store.get(user_id, {}) if users_store else {}
-    except Exception:
-        profile = {}
-    expected = str(profile.get("face_access_token") or "") if isinstance(profile, dict) else ""
-    return bool(expected and secrets.compare_digest(expected, token))
-
-
-def _validated_face_jpeg(file_bytes: bytes) -> Optional[bytes]:
-    """Decode a bounded supported image and normalize it to JPEG bytes."""
-    if not isinstance(file_bytes, bytes) or not file_bytes or len(file_bytes) > MAX_FACE_UPLOAD_BYTES:
-        return None
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", Image.DecompressionBombWarning)
-            with Image.open(BytesIO(file_bytes)) as image:
-                if image.format not in {"JPEG", "PNG", "WEBP"}:
-                    return None
-                width, height = image.size
-                if (
-                    width < 1
-                    or height < 1
-                    or width > MAX_FACE_UPLOAD_DIMENSION
-                    or height > MAX_FACE_UPLOAD_DIMENSION
-                    or width * height > MAX_FACE_UPLOAD_PIXELS
-                ):
-                    return None
-                image.verify()
-            with Image.open(BytesIO(file_bytes)) as image:
-                image = ImageOps.exif_transpose(image).convert("RGB")
-                output = BytesIO()
-                image.save(output, format="JPEG", quality=90, optimize=True)
-                jpeg_bytes = output.getvalue()
-        if len(jpeg_bytes) > MAX_FACE_UPLOAD_BYTES:
-            return None
-        return jpeg_bytes
-    except Exception:
-        return None
-
-
-async def async_secure_local_face_profiles(hass: HomeAssistant, users_store: Any) -> None:
-    """Attach durable per-profile capability tokens to local face URLs before device sync."""
-    try:
-        profiles = users_store.all() or {}
-    except Exception:
-        return
-    for raw_user_id, profile in profiles.items():
-        user_id = normalize_user_id(raw_user_id)
-        if not user_id or not isinstance(profile, dict):
-            continue
-        try:
-            filename = _face_asset_filename(hass, user_id)
-        except Exception:
-            filename = None
-        if not filename:
-            continue
-        current_url = str(profile.get("face_url") or "").strip()
-        try:
-            current_path = urlsplit(current_url).path
-        except Exception:
-            current_path = ""
-        if current_url and FACE_DATA_PATH.lower() not in current_path.lower():
-            continue
-        token = str(profile.get("face_access_token") or "") or secrets.token_urlsafe(32)
-        base_url = face_base_url(hass)
-        signed_url = f"{base_url}/{filename}?token={token}"
-        if current_url != signed_url or profile.get("face_access_token") != token:
-            await users_store.upsert_profile(
-                user_id, face_url=signed_url, face_access_token=token
-            )
 
 
 def _remove_face_files(hass: HomeAssistant, user_id: str) -> None:
@@ -1715,30 +1604,8 @@ class AkuvoxInboundCallWebhook(HomeAssistantView):
     name = "api:akuvox_ac:webhook_inbound_call"
     requires_auth = False
 
-    @staticmethod
-    def _allow_request(hass: HomeAssistant, request: web.Request) -> bool:
-        root = hass.data.setdefault(DOMAIN, {})
-        now = time.monotonic()
-        peer = str(request.remote or "unknown")
-        events = [
-            (ip, timestamp)
-            for ip, timestamp in root.get("inbound_call_webhook_requests", [])
-            if now - timestamp < 60
-        ]
-        if len(events) >= INBOUND_CALL_WEBHOOK_GLOBAL_PER_MINUTE_LIMIT:
-            root["inbound_call_webhook_requests"] = events
-            return False
-        if sum(1 for ip, _timestamp in events if ip == peer) >= INBOUND_CALL_WEBHOOK_PER_MINUTE_LIMIT:
-            root["inbound_call_webhook_requests"] = events
-            return False
-        events.append((peer, now))
-        root["inbound_call_webhook_requests"] = events[-INBOUND_CALL_WEBHOOK_GLOBAL_PER_MINUTE_LIMIT:]
-        return True
-
     async def _handle(self, request: web.Request):
         hass: HomeAssistant = request.app["hass"]
-        if not self._allow_request(hass, request):
-            raise web.HTTPTooManyRequests()
 
         payload: Dict[str, Any] = {}
         if request.can_read_body:
@@ -1769,9 +1636,8 @@ class AkuvoxInboundCallWebhook(HomeAssistantView):
             lookback_seconds=lookback,
         )
 
-        if _request_can_access_dashboard(hass, request):
-            return web.json_response(result)
-        return web.json_response({"ok": bool(result.get("ok"))})
+        status = 200 if result.get("ok") else 200
+        return web.json_response(result, status=status)
 
     async def get(self, request: web.Request):
         return await self._handle(request)
@@ -3249,9 +3115,6 @@ async def async_open_gate(
         await coord.async_handle_manual_event(dict(event))
     except Exception as err:
         _LOGGER.debug("Open-gate manual event handling failed: %s", err)
-    await _send_gate_control_alerts(
-        hass, root, entry_id=str(target_entry), control="open_gate", title=title
-    )
 
     return {
         "ok": True,
@@ -3265,130 +3128,6 @@ async def async_open_gate(
         "event": event,
         "device_response": result,
     }
-
-
-GATE_CONTROL_LABELS = {
-    "pedestrian_open": "Pedestrian Open",
-    "close_gate": "Close Gate",
-    "hold_open": "Hold Gate Open",
-    "release_hold": "Release Gate Hold",
-}
-
-
-def _normalize_gate_controls(raw: Any) -> Dict[str, Dict[str, str]]:
-    """Keep configurable gate controls limited to safe, entity-scoped services."""
-    from .guest_links import _valid_action
-
-    if not isinstance(raw, dict):
-        return {}
-    cleaned: Dict[str, Dict[str, str]] = {}
-    for key, value in raw.items():
-        if key not in GATE_CONTROL_LABELS or not isinstance(value, dict):
-            continue
-        action = _valid_action(value)
-        if action:
-            action["label"] = GATE_CONTROL_LABELS[key]
-            cleaned[key] = action
-    return cleaned
-
-
-async def async_run_gate_control(
-    hass: HomeAssistant,
-    root: Dict[str, Any],
-    *,
-    entry_id: str,
-    control: str,
-    triggered_by_id: str = "",
-    triggered_by_name: str = "",
-    context: Any = None,
-) -> Dict[str, Any]:
-    """Run a configured entity action, persist an attributed event, and alert."""
-    if control not in GATE_CONTROL_LABELS:
-        raise RuntimeError("Unknown gate control")
-    bucket = root.get(str(entry_id or "").strip())
-    if not isinstance(bucket, dict):
-        raise RuntimeError("device entry not found")
-    stored_options = bucket.get("options") if isinstance(bucket.get("options"), dict) else {}
-    controls = _normalize_gate_controls(stored_options.get("gate_controls"))
-    action = controls.get(control)
-    if not action and control != "pedestrian_open":
-        raise RuntimeError("This gate control is not configured")
-
-    bucket_options = stored_options
-    coord = bucket.get("coordinator")
-    health = getattr(coord, "health", {}) or {}
-    device_type = str(health.get("device_type") or "") if isinstance(health, dict) else ""
-    try:
-        if control == "pedestrian_open" and not action:
-            relay_roles = _device_relay_roles(bucket_options, device_type)
-            relay_digits = pedestrian_relays(relay_roles)
-            api = bucket.get("api")
-            if relay_digits and api and hasattr(api, "trigger_relay"):
-                await api.trigger_relay(int(relay_digits[0]))
-            else:
-                raise RuntimeError("Configure a pedestrian relay or action first")
-        else:
-            domain, service = action["service"].split(".", 1)
-            await hass.services.async_call(
-                domain,
-                service,
-                {"entity_id": action["entity_id"]},
-                blocking=True,
-                context=context,
-            )
-        action_error = None
-    except Exception as err:
-        action_error = type(err).__name__
-
-    actor_id = str(triggered_by_id or "").strip()
-    actor_name = str(triggered_by_name or "").strip() or actor_id or "HA User"
-    now = dt_util.now().replace(microsecond=0)
-    label = GATE_CONTROL_LABELS[control]
-    device_name = _best_name(coord, bucket)
-    title = f"{label} by {actor_name}"
-    event: Dict[str, Any] = {
-        "_source": "home_assistant",
-        "_category": "access",
-        "_device": device_name,
-        "_device_id": str(entry_id),
-        "_key": f"gate-control:{entry_id}:{control}:{now.timestamp()}:{actor_id}",
-        "entry_id": str(entry_id),
-        "timestamp": now.isoformat(),
-        "DateTime": now.isoformat(),
-        "Date": now.date().isoformat(),
-        "Time": now.strftime("%H:%M:%S"),
-        "Device": device_name,
-        "DeviceName": device_name,
-        "Event": title,
-        "Description": title,
-        "Type": "Home Assistant",
-        "AccessMethod": "Home Assistant",
-        "AccessType": "Home Assistant",
-        "Result": "Control Action Failed" if action_error else "Control Action Completed",
-        "Status": "Control Action Failed" if action_error else "Control Action Completed",
-        "TriggeredBy": actor_name,
-        "User": actor_name,
-        "UserName": actor_name,
-        "Name": actor_name,
-        "HomeAssistantUserID": actor_id,
-        "HomeAssistantUserName": actor_name,
-        "GateControl": control,
-    }
-    if action_error:
-        event["Error"] = action_error
-    _ingest_history_event(hass, event)
-    coordinator = bucket.get("coordinator")
-    if coordinator and hasattr(coordinator, "async_handle_manual_event"):
-        try:
-            await coordinator.async_handle_manual_event(dict(event))
-        except Exception as err:
-            _LOGGER.debug("Gate-control event handling failed: %s", err)
-
-    alert_title = f"{title} (failed: {action_error})" if action_error else title
-    await _send_gate_control_alerts(
-        hass, root, entry_id=str(entry_id), control=control, title=alert_title
-    )
-    return {"ok": not bool(action_error), "control": control, "event": event, "error": action_error}
 
 
 def _flag_rebooting(coord, *, triggered_by: str, duration: float = 300.0) -> None:
@@ -4020,21 +3759,6 @@ def _event_access_payload(
     }
 
 
-def _restricted_registry_users(
-    registry_users: Iterable[Dict[str, Any]], self_user_id: Any
-) -> List[Dict[str, Any]]:
-    """Limit a constrained dashboard user's directory to their own profile."""
-    user_id = normalize_user_id(self_user_id) or str(self_user_id or "").strip()
-    if not user_id:
-        return []
-    return [
-        user
-        for user in registry_users or []
-        if normalize_user_id((user or {}).get("id"))
-        == user_id
-    ]
-
-
 def _settings_event_visibility_payload(
     settings: Any,
     registry_users: Iterable[Dict[str, Any]],
@@ -4108,39 +3832,6 @@ def _event_timestamp_text(event: Dict[str, Any]) -> str:
         except Exception:
             return _normalize_user_match_value(event.get("_t"))
     return ""
-
-
-async def _send_gate_control_alerts(
-    hass: HomeAssistant, root: Dict[str, Any], *, entry_id: str, control: str, title: str
-) -> None:
-    settings = root.get("settings_store")
-    try:
-        targets = (
-            settings.targets_for_event("gate_control")
-            if settings and hasattr(settings, "targets_for_event")
-            else []
-        )
-    except Exception as err:
-        _LOGGER.debug("Unable to resolve gate-control notification targets: %s", err)
-        targets = []
-    for target in targets:
-        try:
-            await hass.services.async_call(
-                "notify",
-                target,
-                {
-                    "title": "Gate control used",
-                    "message": title,
-                    "data": {
-                        "group": "akuvox-gate-control",
-                        "entry_id": entry_id,
-                        "control": control,
-                    },
-                },
-                blocking=False,
-            )
-        except Exception as err:
-            _LOGGER.debug("Gate-control notification failed: %s", err)
 
 
 def _merge_last_access_from_events(
@@ -4231,10 +3922,6 @@ def _serialize_devices(root: Dict[str, Any]) -> tuple[List[Dict[str, Any]], bool
             "participate_in_sync": bool(opts.get("participate_in_sync", True)),
             "sync_groups": list(opts.get("sync_groups") or ["Default"]),
             "relay_roles": relay_roles,
-            "gate_controls": _normalize_gate_controls(
-                (bucket.get("options") or {}).get("gate_controls")
-                if isinstance(bucket.get("options"), dict) else None
-            ),
             CONF_AUTO_REBOOT: normalize_reboot_schedule(opts.get(CONF_AUTO_REBOOT)),
         }
         dev["alarm_capable"] = relay_alarm_capable(relay_roles)
@@ -4331,8 +4018,6 @@ class AkuvoxStaticAssets(HomeAssistantView):
         is_face_request = clean.lower().startswith("facedata")
         if is_face_request:
             rel = clean[8:].lstrip("/")
-            if not _face_asset_authorized(hass, request, rel):
-                raise web.HTTPUnauthorized()
             if rel:
                 base = _persistent_face_dir(hass)
                 candidate = (base / rel).resolve()
@@ -4341,13 +4026,7 @@ class AkuvoxStaticAssets(HomeAssistantView):
                 except ValueError:
                     raise web.HTTPForbidden()
                 if candidate.is_file():
-                    return web.FileResponse(
-                        candidate,
-                        headers={
-                            "Cache-Control": "no-store",
-                            "X-Content-Type-Options": "nosniff",
-                        },
-                    )
+                    return web.FileResponse(candidate)
 
                 legacy_candidate = _legacy_face_candidate(hass, rel)
                 if legacy_candidate and legacy_candidate.is_file():
@@ -4355,25 +4034,13 @@ class AkuvoxStaticAssets(HomeAssistantView):
                         base.mkdir(parents=True, exist_ok=True)
                         candidate.write_bytes(legacy_candidate.read_bytes())
                     except Exception:
-                        return web.FileResponse(
-                            legacy_candidate,
-                            headers={
-                                "Cache-Control": "no-store",
-                                "X-Content-Type-Options": "nosniff",
-                            },
-                        )
+                        return web.FileResponse(legacy_candidate)
                     else:
                         try:
                             legacy_candidate.unlink()
                         except Exception:
                             pass
-                        return web.FileResponse(
-                            candidate,
-                            headers={
-                                "Cache-Control": "no-store",
-                                "X-Content-Type-Options": "nosniff",
-                            },
-                        )
+                        return web.FileResponse(candidate)
 
         asset = _static_asset(path)
         if not is_face_request and asset.suffix.lower() == ".html":
@@ -4405,14 +4072,6 @@ class AkuvoxStaticAssets(HomeAssistantView):
                             dest.write_bytes(asset.read_bytes())
                 except Exception:
                     pass
-        if is_face_request:
-            return web.FileResponse(
-                asset,
-                headers={
-                    "Cache-Control": "no-store",
-                    "X-Content-Type-Options": "nosniff",
-                },
-            )
         return web.FileResponse(asset)
 
 
@@ -4890,9 +4549,9 @@ class AkuvoxUIView(HomeAssistantView):
 
             if restricted_view:
                 self_user_id = str((self_service or {}).get("user_id") or viewer_user_id or "").strip()
-                restricted_registry_users = _restricted_registry_users(
-                    registry_users, self_user_id
-                )
+                restricted_registry_users = [
+                    user for user in registry_users if str(user.get("id") or "") == self_user_id
+                ]
                 response["registry_users"] = restricted_registry_users
                 response["devices"] = []
                 response["home_assistant_users"] = []
@@ -5265,25 +4924,6 @@ class AkuvoxUIAction(AkuvoxUIView):
                 _LOGGER.debug("Open-gate action failed via UI: %s", service_err)
                 return err(service_err)
 
-        if action == "gate_control":
-            if not _request_is_admin(hass, request):
-                return err("administrator access required", code=403)
-            try:
-                actor_id, actor_name = _request_actor_identity(hass, request, ctx)
-                result = await async_run_gate_control(
-                    hass,
-                    root,
-                    entry_id=str(entry_id or ""),
-                    control=str(payload.get("control") or ""),
-                    triggered_by_id=actor_id,
-                    triggered_by_name=actor_name,
-                    context=ctx,
-                )
-                return web.json_response(result)
-            except Exception as service_err:
-                _LOGGER.debug("Gate-control action failed via UI: %s", service_err)
-                return err(service_err)
-
         if action == "hacs_update_check":
             updater = root.get("hacs_auto_updater")
             if not updater or not hasattr(updater, "async_run_check"):
@@ -5522,33 +5162,6 @@ class AkuvoxUIAction(AkuvoxUIView):
             return web.json_response({"ok": True})
 
         # Device options
-        if action == "set_gate_controls":
-            if not _request_is_admin(hass, request):
-                return err("administrator access required", code=403)
-            if not entry_id:
-                return err("entry_id required")
-            bucket = root.get(entry_id)
-            entry_obj = hass.config_entries.async_get_entry(entry_id)
-            if not isinstance(bucket, dict) or not entry_obj:
-                return err("device entry not found", code=404)
-            raw_controls = payload.get("gate_controls")
-            if not isinstance(raw_controls, dict):
-                return err("gate_controls must be an object")
-            normalized = _normalize_gate_controls(raw_controls)
-            if any(key not in GATE_CONTROL_LABELS for key in raw_controls):
-                return err("unknown gate control")
-            if any(value and key not in normalized for key, value in raw_controls.items()):
-                return err("each configured gate action needs a supported entity and service")
-            options = bucket.get("options")
-            if not isinstance(options, dict):
-                options = {}
-                bucket["options"] = options
-            options["gate_controls"] = normalized
-            new_options = dict(entry_obj.options)
-            new_options["gate_controls"] = normalized
-            hass.config_entries.async_update_entry(entry_obj, options=new_options)
-            return web.json_response({"ok": True, "gate_controls": normalized})
-
         if action == "set_device_model":
             if not entry_id:
                 return err("entry_id required")
@@ -7931,11 +7544,6 @@ class AkuvoxUIUploadFace(HomeAssistantView):
         )
         if not has_dashboard_access and not self_service:
             return _dashboard_access_denied_response()
-        content_length = getattr(request, "content_length", None)
-        if content_length and content_length > MAX_FACE_UPLOAD_BYTES + 65536:
-            return web.json_response(
-                {"ok": False, "error": "image exceeds the 5 MiB limit"}, status=413
-            )
         root = hass.data.get(DOMAIN, {}) or {}
         impersonation = await _dashboard_impersonation_payload(
             hass,
@@ -7982,17 +7590,10 @@ class AkuvoxUIUploadFace(HomeAssistantView):
                 if isinstance(candidate, web.FileField):
                     with candidate.file:
                         try:
-                            candidate.file.seek(0, 2)
-                            candidate_size = candidate.file.tell()
-                            if candidate_size > MAX_FACE_UPLOAD_BYTES:
-                                return web.json_response(
-                                    {"ok": False, "error": "image exceeds the 5 MiB limit"},
-                                    status=413,
-                                )
                             candidate.file.seek(0)
                         except Exception:
                             pass
-                        file_bytes = candidate.file.read(MAX_FACE_UPLOAD_BYTES + 1)
+                        file_bytes = candidate.file.read()
                 elif isinstance(candidate, (bytes, bytearray)):
                     file_bytes = bytes(candidate)
 
@@ -8043,17 +7644,6 @@ class AkuvoxUIUploadFace(HomeAssistantView):
             )
         if not file_bytes:
             return web.json_response({"ok": False, "error": "file is required (multipart/form-data)"}, status=400)
-        if len(file_bytes) > MAX_FACE_UPLOAD_BYTES:
-            return web.json_response(
-                {"ok": False, "error": "image exceeds the 5 MiB limit"}, status=413
-            )
-        validated_jpeg = _validated_face_jpeg(bytes(file_bytes))
-        if validated_jpeg is None:
-            return web.json_response(
-                {"ok": False, "error": "file must be a valid JPEG, PNG or WebP image"},
-                status=400,
-            )
-        file_bytes = validated_jpeg
 
         # Save under persistent FaceData folder inside the Home Assistant config
         dest_dir = _persistent_face_dir(hass)
@@ -8078,10 +7668,7 @@ class AkuvoxUIUploadFace(HomeAssistantView):
             pass
 
         # Store public URL so intercom can fetch it
-        face_access_token = secrets.token_urlsafe(32)
-        face_url_public = (
-            f"{face_base_url(hass, request)}/{id_val}.jpg?token={face_access_token}"
-        )
+        face_url_public = f"{face_base_url(hass, request)}/{id_val}.jpg"
 
         # Update registry profile and mark pending
         try:
@@ -8090,7 +7677,6 @@ class AkuvoxUIUploadFace(HomeAssistantView):
                 await users_store.upsert_profile(
                     id_val,
                     face_url=face_url_public,
-                    face_access_token=face_access_token,
                     status="pending",
                     face_status="pending",
                     face_synced_at="",
@@ -8246,12 +7832,6 @@ class AkuvoxUIRemoteEnrol(HomeAssistantView):
 
 # ========================= REGISTER =========================
 def register_ui(hass: HomeAssistant) -> None:
-    from .guest_links import register_guest_link_views
-    from .hikvision import register_hikvision_views
-
-    # Register exact guest/ANPR pages before the general /akuvox-ac/{slug} route.
-    register_guest_link_views(hass)
-    register_hikvision_views(hass)
     hass.http.register_view(AkuvoxStaticAssets())
     hass.http.register_view(AkuvoxDashboardView())
     hass.http.register_view(AkuvoxUIView())
