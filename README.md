@@ -30,6 +30,8 @@ README.md
 This integration supports **config flow** (Settings → Devices & services → Add Integration → search for *Akuvox Access Control*).
 Follow the on‑screen steps. See the in‑integration options and services for details.
 
+Akuvox intercom API requests use HTTP on port 80. Credentials and data are sent unencrypted on the local network, so keep Home Assistant and the intercom on a trusted, access-controlled network.
+
 ## Release Versioning
 Release versions are derived from the merged pull request number. The integration manifest and dashboard version label are updated by the release workflow so HACS and Home Assistant show release versions instead of commit hashes.
 

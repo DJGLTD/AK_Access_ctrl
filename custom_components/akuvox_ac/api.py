@@ -90,7 +90,7 @@ def _truncate_string(value: str, limit: int = 800) -> str:
 
 
 class AkuvoxAPI:
-    """Akuvox client with HTTPS-only detection, strict /api usage,
+    """Akuvox client using authenticated HTTP on the local device API,
     and verbose debug logging. Designed to pass through modern fields like ScheduleRelay, PhoneNum, FaceUrl, WebRelay.
     """
 
@@ -100,17 +100,20 @@ class AkuvoxAPI:
         port: int = 80,
         username: Optional[str] = None,
         password: Optional[str] = None,
-        use_https: bool = True,
+        use_https: bool = False,
         verify_ssl: bool = True,
         session: Optional[ClientSession] = None,
         diagnostics_history_limit: Optional[int] = None,
     ):
         self.host = host
-        self.port = port
+        self.port = 80
         self.username = username
         self.password = password
-        self.use_https = True
-        self.verify_ssl = False
+        # Keep legacy transport arguments accepted, but Akuvox device requests
+        # always use the device's HTTP API on port 80.
+        self.use_https = False
+        self.verify_ssl = None
+        self.scheme = "http"
         self._session = session
 
         # Keep a rolling window of recent requests for diagnostics
@@ -181,15 +184,16 @@ class AkuvoxAPI:
         verify: bool,
     ) -> Optional[str]:
         """Login like the Akuvox web UI and return a token cookie for web-only APIs."""
+        port = 80
 
         if self._web_token_cookie:
             return self._web_token_cookie
         if not self.username or self.password is None:
             return None
 
-        scheme = "https" if use_https else "http"
+        scheme = "http"
         origin = f"{scheme}://{self.host}:{port}"
-        ssl_arg: Optional[bool] = verify if use_https else None
+        ssl_arg = None
         headers = {
             "Accept": "application/json, text/plain, */*",
             "Content-Type": "application/json;charset=UTF-8",
@@ -267,236 +271,93 @@ class AkuvoxAPI:
         return self._web_token_cookie
 
     async def _ensure_detected(self):
-        """Find a working (scheme, port, verify_ssl) combo; cache it."""
+        """Check the configured local HTTP API endpoint once."""
         if self._detected:
             return
-
-        combos: List[Tuple[bool, int, bool]] = []
-
-        def _normalize_port(port: Optional[int], use_https: bool) -> int:
+        for path in ("/api/system/status", "/api/"):
+            url = f"http://{self.host}:80{path}"
             try:
-                value = int(port or 0)
-            except Exception:
-                value = 0
-            if value <= 0:
-                return 443 if use_https else 80
-            if use_https and value == 80:
-                return 443
-            if not use_https and value == 443:
-                return 80
-            return value
-
-        def _add_combo(use_https: bool, port: Optional[int], verify: Optional[bool] = None) -> None:
-            normalized_port = _normalize_port(port, use_https)
-            verify_flag = bool(verify) if use_https else True
-            combo = (use_https, normalized_port, verify_flag)
-            if combo not in combos:
-                combos.append(combo)
-
-        configured_port: Optional[int] = self.port
-        _add_combo(True, configured_port, False)
-        _add_combo(True, 443, False)
-        _add_combo(False, configured_port)
-        _add_combo(False, 80)
-
-        # Deduplicate preserving order
-        seen = set()
-        ordered: List[Tuple[bool, int, bool]] = []
-        for c in combos:
-            if c not in seen:
-                seen.add(c)
-                ordered.append(c)
-
-        async def _probe(use_https: bool, port: int, verify: bool) -> bool:
-            scheme = "https" if use_https else "http"
-            base = f"{scheme}://{self.host}:{port}"
-            # try a few typical API endpoints
-            for path in ("/api/system/status", "/api/"):
-                url = f"{base}{path}"
-                try:
-                    async with self._session.get(
-                        url,
-                        headers=self._headers(),
-                        ssl=(verify if use_https else None),
-                        timeout=5,
-                        auth=self._auth,
-                    ) as r:
-                        _LOGGER.debug("Akuvox probe %s -> %s %s", url, r.status, r.reason)
-                        if 200 <= r.status < 500:
-                            self._detected = (use_https, port, verify if use_https else True)
-                            return True
-                except Exception as e:
-                    _LOGGER.debug("Akuvox probe failed: %s -> %s", url, e)
-                    pass
-            return False
-
-        for use_https, port, verify in ordered:
-            ok = await _probe(use_https, port, verify)
-            if ok:
-                return
+                async with self._session.get(
+                    url,
+                    headers=self._headers(),
+                    timeout=5,
+                    auth=self._auth,
+                ) as response:
+                    _LOGGER.debug(
+                        "Akuvox probe %s -> %s %s", url, response.status, response.reason
+                    )
+                    if 200 <= response.status < 500:
+                        self._detected = (False, 80, True)
+                        return
+            except Exception as err:
+                _LOGGER.debug("Akuvox probe failed: %s -> %s", url, err)
 
     # -------------------- low-level request helpers --------------------
     async def _request_attempts(self, method: str, rel_paths: Iterable[str], payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        """Try the provided relative paths against detected + fallback bases."""
+        """Try endpoint paths over authenticated HTTP on port 80 only."""
         await self._ensure_detected()
+        def _redact(obj: Any) -> Any:
+            if isinstance(obj, dict):
+                return {
+                    key: "***" if str(key).lower() == "password" else _redact(value)
+                    for key, value in obj.items()
+                }
+            if isinstance(obj, list):
+                return [_redact(value) for value in obj]
+            return obj
 
-        async def _attempt(use_https: bool, port: int, verify: bool, rel: str):
-            url = f"{'https' if use_https else 'http'}://{self.host}:{port}{rel}"
-
-            # redact sensitive keys in logs
-            def _redact(obj: Any) -> Any:
-                if isinstance(obj, dict):
-                    out = {}
-                    for k, v in obj.items():
-                        if str(k).lower() == "password":
-                            out[k] = "***"
-                        else:
-                            out[k] = _redact(v)
-                    return out
-                if isinstance(obj, list):
-                    return [_redact(x) for x in obj]
-                return obj
-
+        last_error: Optional[Exception] = None
+        for rel in tuple(rel_paths) or ("/api/",):
+            url = f"http://{self.host}:80{rel}"
             entry: Dict[str, Any] = {
                 "timestamp": _utc_now_iso(),
                 "method": method,
                 "url": url,
                 "path": rel,
-                "scheme": "https" if use_https else "http",
-                "port": port,
-                "verify_ssl": bool(verify if use_https else True),
+                "scheme": "http",
+                "port": 80,
+                "verify_ssl": None,
             }
             if method == "POST" and payload is not None:
                 entry["payload"] = _redact(payload)
-
             start = time.perf_counter()
-
             try:
+                request = self._session.post if method == "POST" else self._session.get
+                request_kwargs = {
+                    "headers": self._headers(),
+                    "timeout": 15,
+                    "auth": self._auth,
+                }
                 if method == "POST":
-                    _LOGGER.debug("POST %s payload=%s", url, _redact(payload or {}))
-                    async with self._session.post(
-                        url,
-                        json=payload or {},
-                        headers=self._headers(),
-                        ssl=(verify if use_https else None),
-                        timeout=15,
-                        auth=self._auth,
-                    ) as r:
-                        txt = None
-                        try:
-                            data = await r.json(content_type=None)
-                        except Exception:
-                            txt = await r.text()
-                            data = {"_raw": txt}
-                        _LOGGER.debug("POST %s -> %s / body=%s", url, r.status, txt or data)
-                        entry["status"] = r.status
-                        entry["ok"] = 200 <= r.status < 400
-                        retcode, _message = self._parse_result_status(data)
-                        if retcode is not None and not _retcode_is_success(retcode):
-                            entry["ok"] = False
-                        if txt:
-                            entry["response_excerpt"] = _truncate_string(txt)
-                        else:
-                            entry["response_excerpt"] = _redact(data)
-                        r.raise_for_status()
-                        return data
-
-                else:
-                    _LOGGER.debug("GET %s", url)
-                    async with self._session.get(
-                        url,
-                        headers=self._headers(),
-                        ssl=(verify if use_https else None),
-                        timeout=15,
-                        auth=self._auth,
-                    ) as r:
-                        txt = None
-                        try:
-                            data = await r.json(content_type=None)
-                        except Exception:
-                            txt = await r.text()
-                            data = {"_raw": txt}
-                        _LOGGER.debug("GET %s -> %s / body=%s", url, r.status, txt or data)
-                        entry["status"] = r.status
-                        entry["ok"] = 200 <= r.status < 400
-                        retcode, _message = self._parse_result_status(data)
-                        if retcode is not None and not _retcode_is_success(retcode):
-                            entry["ok"] = False
-                        if txt:
-                            entry["response_excerpt"] = _truncate_string(txt)
-                        else:
-                            entry["response_excerpt"] = _redact(data)
-                        r.raise_for_status()
-                        return data
-
+                    request_kwargs["json"] = payload or {}
+                async with request(url, **request_kwargs) as response:
+                    text = None
+                    try:
+                        data = await response.json(content_type=None)
+                    except Exception:
+                        text = await response.text()
+                        data = {"_raw": text}
+                    entry["status"] = response.status
+                    entry["ok"] = 200 <= response.status < 400
+                    retcode, _message = self._parse_result_status(data)
+                    if retcode is not None and not _retcode_is_success(retcode):
+                        entry["ok"] = False
+                    entry["response_excerpt"] = (
+                        _truncate_string(text) if text else _redact(data)
+                    )
+                    response.raise_for_status()
+                    return data
             except Exception as err:
+                last_error = err
                 entry.setdefault("status", getattr(err, "status", None))
                 entry["error"] = _truncate_string(str(err), 400)
-                raise
+                _LOGGER.debug("%s attempt failed for %s -> %s", method, url, err)
             finally:
                 entry["duration_ms"] = round((time.perf_counter() - start) * 1000, 2)
-                if entry.get("payload") is None:
-                    entry.pop("payload", None)
                 self._remember_request(entry)
-
-        # Compose bases to try (detected first, then common fallbacks)
-        bases: List[Tuple[bool, int, bool]] = []
-
-        def _normalize_port(port: Optional[int], use_https: bool) -> int:
-            try:
-                value = int(port or 0)
-            except Exception:
-                value = 0
-            if value <= 0:
-                return 443 if use_https else 80
-            if use_https and value == 80:
-                return 443
-            if not use_https and value == 443:
-                return 80
-            return value
-
-        def _add_base(use_https: bool, port: Optional[int], verify: Optional[bool] = None) -> None:
-            normalized_port = _normalize_port(port, use_https)
-            verify_flag = False if use_https else True
-            combo = (use_https, normalized_port, verify_flag)
-            if combo not in bases:
-                bases.append(combo)
-
-        if self._detected:
-            detected_https, detected_port, detected_verify = self._detected
-            _add_base(detected_https, detected_port, detected_verify)
-
-        configured_port: Optional[int] = self.port
-        _add_base(True, configured_port, False)
-        _add_base(True, 443, False)
-
-        # Try all combinations
-        for use_https, port, verify in bases:
-            for rel in rel_paths:
-                try:
-                    return await _attempt(use_https, port, verify, rel)
-                except Exception as e:
-                    _LOGGER.debug(
-                        "%s attempt failed for %s://%s:%s%s -> %s",
-                        method,
-                        "https" if use_https else "http",
-                        self.host,
-                        port,
-                        rel,
-                        e,
-                    )
-                    continue
-
-        # Final attempt: use configured base
-        try:
-            rel = next(iter(rel_paths))
-        except StopIteration:
-            rel = "/api/"
-
-        fallback_use_https = True
-        fallback_port = _normalize_port(configured_port, fallback_use_https)
-        fallback_verify = bool(self.verify_ssl) if fallback_use_https else True
-        return await _attempt(fallback_use_https, fallback_port, fallback_verify, rel)
+        if last_error:
+            raise last_error
+        return {}
 
     def _coerce_history_limit(self, limit: Optional[int]) -> int:
         try:
@@ -1521,12 +1382,13 @@ class AkuvoxAPI:
             payload: Optional[Dict[str, Any]] = None,
             verify: bool = True,
         ):
-            scheme = "https" if use_https else "http"
+            port = 80
+            scheme = "http"
             item: Dict[str, Any] = {
                 "base": f"{scheme}://{self.host}:{port}",
                 "scheme": scheme,
                 "port": port,
-                "verify_ssl": bool(verify if use_https else True),
+                "verify_ssl": None,
                 "method": method,
                 "path": path,
                 "ok": False,
@@ -1540,7 +1402,6 @@ class AkuvoxAPI:
                     async with self._session.get(
                         url,
                         headers=self._headers(),
-                        ssl=(verify if use_https else None),
                         timeout=5,
                         auth=self._auth,
                     ) as r:
@@ -1556,7 +1417,6 @@ class AkuvoxAPI:
                         url,
                         json=payload or {},
                         headers=self._headers(),
-                        ssl=(verify if use_https else None),
                         timeout=5,
                         auth=self._auth,
                     ) as r:
@@ -1571,7 +1431,6 @@ class AkuvoxAPI:
                     async with self._session.head(
                         url,
                         headers=self._headers(),
-                        ssl=(verify if use_https else None),
                         timeout=5,
                         auth=self._auth,
                     ) as r:
@@ -1584,41 +1443,7 @@ class AkuvoxAPI:
                 item["error"] = str(e)
                 return item
 
-        schemes_ports: List[Tuple[bool, int, bool]] = []
-
-        def _normalize_port(port: Optional[int], use_https: bool) -> int:
-            try:
-                value = int(port or 0)
-            except Exception:
-                value = 0
-            if value <= 0:
-                return 443 if use_https else 80
-            if use_https and value == 80:
-                return 443
-            if not use_https and value == 443:
-                return 80
-            return value
-
-        def _add_combo(use_https: bool, port: Optional[int], verify: Optional[bool] = None) -> None:
-            normalized_port = _normalize_port(port, use_https)
-            verify_flag = bool(verify) if use_https else True
-            combo = (use_https, normalized_port, verify_flag)
-            if combo not in schemes_ports:
-                schemes_ports.append(combo)
-
-        if self._detected:
-            detected_https, detected_port, detected_verify = self._detected
-            _add_combo(detected_https, detected_port, detected_verify)
-
-        configured_port = self.port
-        verify_order = [bool(self.verify_ssl), not bool(self.verify_ssl)]
-
-        for verify in verify_order:
-            _add_combo(True, configured_port, verify)
-        _add_combo(True, 443, False)
-        _add_combo(True, 443, True)
-        _add_combo(False, configured_port)
-        _add_combo(False, 80)
+        schemes_ports: List[Tuple[bool, int, bool]] = [(False, 80, True)]
 
         paths = [
             ("GET", "/api/system/status", None),
@@ -1642,17 +1467,7 @@ class AkuvoxAPI:
         ok = successful_attempt is not None
 
         if successful_attempt:
-            chosen_port = int(
-                successful_attempt.get("port")
-                or (443 if successful_attempt.get("scheme") == "https" else 80)
-            )
-            chosen_verify = bool(successful_attempt.get("verify_ssl", True))
-            chosen_https = str(successful_attempt.get("scheme") or "").lower() == "https"
-            self._detected = (
-                chosen_https,
-                chosen_port,
-                chosen_verify if chosen_https else True,
-            )
+            self._detected = (False, 80, True)
 
         return {"ok": ok, "attempts": attempts}
 
@@ -2030,9 +1845,10 @@ class AkuvoxAPI:
             rel: str,
             field_name: str,
         ) -> Dict[str, Any]:
-            scheme = "https" if use_https else "http"
+            use_https, port, verify = False, 80, True
+            scheme = "http"
             url = f"{scheme}://{self.host}:{port}{rel}"
-            ssl_arg: Optional[bool] = verify if use_https or not verify else None
+            ssl_arg = None
             attempt_payload = dict(payload_info)
             attempt_payload["formField"] = field_name
             entry: Dict[str, Any] = {
@@ -2042,7 +1858,7 @@ class AkuvoxAPI:
                 "path": rel,
                 "scheme": scheme,
                 "port": port,
-                "verify_ssl": bool(verify),
+                "verify_ssl": None,
                 "payload": attempt_payload,
                 "diag_type": "upload:face",
             }
@@ -2127,46 +1943,7 @@ class AkuvoxAPI:
                 return await _attempt(use_https, port, verify, rel, field_name)
             return data
 
-        bases: List[Tuple[bool, int, bool]] = []
-
-        def _normalize_port(port: Optional[int], use_https: bool) -> int:
-            try:
-                value = int(port or 0)
-            except Exception:
-                value = 0
-            if value <= 0:
-                return 443 if use_https else 80
-            if use_https and value == 80:
-                return 443
-            if not use_https and value == 443:
-                return 80
-            return value
-
-        def _add_base(use_https: bool, port: Optional[int], verify: Optional[bool] = None) -> None:
-            normalized_port = _normalize_port(port, use_https)
-            verify_flag = bool(self.verify_ssl) if verify is None else bool(verify)
-            if not use_https and not bool(self.verify_ssl):
-                verify_flag = False
-            combo = (use_https, normalized_port, verify_flag)
-            if combo not in bases:
-                bases.append(combo)
-
-        if self._detected:
-            detected_https, detected_port, detected_verify = self._detected
-            _add_base(detected_https, detected_port, detected_verify)
-
-        configured_port: Optional[int] = self.port
-        verify_order = [bool(self.verify_ssl)]
-        if bool(self.verify_ssl):
-            verify_order.append(False)
-
-        for verify in verify_order:
-            _add_base(True, configured_port, verify)
-        _add_base(True, 443, False)
-        if bool(self.verify_ssl):
-            _add_base(True, 443, True)
-        _add_base(False, configured_port)
-        _add_base(False, 80)
+        bases: List[Tuple[bool, int, bool]] = [(False, 80, True)]
 
         form_field_names = ("file", "importFile")
         for use_https, port, verify in bases:
@@ -2192,13 +1969,10 @@ class AkuvoxAPI:
                         continue
 
         fallback_rel = rel_paths[0] if rel_paths else "/api/filetool/import"
-        fallback_use_https = True
-        fallback_port = _normalize_port(configured_port, fallback_use_https)
-        fallback_verify = bool(self.verify_ssl) if fallback_use_https else True
         data = await _attempt_with_session_retry(
-            fallback_use_https,
-            fallback_port,
-            fallback_verify,
+            False,
+            80,
+            True,
             fallback_rel,
             form_field_names[0],
         )
