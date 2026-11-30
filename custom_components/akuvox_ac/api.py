@@ -208,8 +208,13 @@ class AkuvoxAPI:
                 headers=headers,
                 ssl=ssl_arg,
                 timeout=10,
+                allow_redirects=False,
             ) as response:
                 challenge_payload = await response.json(content_type=None)
+                if 300 <= response.status < 400:
+                    raise RuntimeError(
+                        f"Akuvox HTTP login endpoint returned redirect HTTP {response.status}; redirects are disabled"
+                    )
                 response.raise_for_status()
         except Exception as err:
             _LOGGER.debug("Akuvox web login challenge failed: %s", err)
@@ -246,8 +251,13 @@ class AkuvoxAPI:
                 headers=headers,
                 ssl=ssl_arg,
                 timeout=10,
+                allow_redirects=False,
             ) as response:
                 login_payload = await response.json(content_type=None)
+                if 300 <= response.status < 400:
+                    raise RuntimeError(
+                        f"Akuvox HTTP login endpoint returned redirect HTTP {response.status}; redirects are disabled"
+                    )
                 response.raise_for_status()
                 set_cookie = response.headers.get("Set-Cookie") or ""
         except Exception as err:
@@ -282,11 +292,12 @@ class AkuvoxAPI:
                     headers=self._headers(),
                     timeout=5,
                     auth=self._auth,
+                    allow_redirects=False,
                 ) as response:
                     _LOGGER.debug(
                         "Akuvox probe %s -> %s %s", url, response.status, response.reason
                     )
-                    if 200 <= response.status < 500:
+                    if 200 <= response.status < 300 or 400 <= response.status < 500:
                         self._detected = (False, 80, True)
                         return
             except Exception as err:
@@ -327,6 +338,7 @@ class AkuvoxAPI:
                     "headers": self._headers(),
                     "timeout": 15,
                     "auth": self._auth,
+                    "allow_redirects": False,
                 }
                 if method == "POST":
                     request_kwargs["json"] = payload or {}
@@ -338,6 +350,10 @@ class AkuvoxAPI:
                         text = await response.text()
                         data = {"_raw": text}
                     entry["status"] = response.status
+                    if 300 <= response.status < 400:
+                        raise RuntimeError(
+                            f"Akuvox HTTP endpoint returned redirect HTTP {response.status}; HTTPS redirects are disabled"
+                        )
                     entry["ok"] = 200 <= response.status < 400
                     retcode, _message = self._parse_result_status(data)
                     if retcode is not None and not _retcode_is_success(retcode):
@@ -1404,6 +1420,7 @@ class AkuvoxAPI:
                         headers=self._headers(),
                         timeout=5,
                         auth=self._auth,
+                        allow_redirects=False,
                     ) as r:
                         item["status"] = r.status
                         item["ok"] = 200 <= r.status < 500
@@ -1419,6 +1436,7 @@ class AkuvoxAPI:
                         headers=self._headers(),
                         timeout=5,
                         auth=self._auth,
+                        allow_redirects=False,
                     ) as r:
                         item["status"] = r.status
                         item["ok"] = 200 <= r.status < 500
@@ -1433,6 +1451,7 @@ class AkuvoxAPI:
                         headers=self._headers(),
                         timeout=5,
                         auth=self._auth,
+                        allow_redirects=False,
                     ) as r:
                         item["status"] = r.status
                         item["ok"] = 200 <= r.status < 500
@@ -1901,6 +1920,7 @@ class AkuvoxAPI:
                     ssl=ssl_arg,
                     timeout=30,
                     auth=None if cookie else self._auth,
+                    allow_redirects=False,
                 ) as r:
                     txt = None
                     try:
@@ -1909,6 +1929,10 @@ class AkuvoxAPI:
                         txt = await r.text()
                         data = {"_raw": txt}
                     entry["status"] = r.status
+                    if 300 <= r.status < 400:
+                        raise RuntimeError(
+                            f"Akuvox HTTP face upload endpoint returned redirect HTTP {r.status}; HTTPS redirects are disabled"
+                        )
                     entry["ok"] = 200 <= r.status < 400
                     if txt is not None:
                         entry["response_excerpt"] = _truncate_string(txt)
