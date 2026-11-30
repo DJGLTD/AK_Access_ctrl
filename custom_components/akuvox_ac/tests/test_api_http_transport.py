@@ -59,6 +59,7 @@ def test_user_api_uses_http_port_80_even_with_legacy_https_configuration(monkeyp
         url.startswith("http://intercom.local:80/")
         for _method, url, _kwargs in session.calls
     )
+    assert all(kwargs.get("allow_redirects") is False for _, _, kwargs in session.calls)
     assert all(kwargs.get("auth") == ("installer", "example") for _, _, kwargs in session.calls)
     assert api.use_https is False
     assert api.port == 80
@@ -73,4 +74,50 @@ def test_health_probe_uses_only_http_without_tls_options(monkeypatch):
     assert result["ok"]
     assert session.calls
     assert all(url.startswith("http://intercom.local:80/") for _, url, _ in session.calls)
+    assert all(kwargs.get("allow_redirects") is False for _, _, kwargs in session.calls)
     assert all("ssl" not in kwargs for _, _, kwargs in session.calls)
+
+
+class _RedirectResponse(_Response):
+    status = 302
+    reason = "Found"
+    headers = {"Location": "https://intercom.local/api/user/get"}
+
+    async def json(self, content_type=None):
+        raise ValueError("redirect body is not JSON")
+
+    async def text(self):
+        return ""
+
+
+class _RedirectSession(_Session):
+    def get(self, url, **kwargs):
+        self.calls.append(("GET", url, kwargs))
+        return _RedirectResponse()
+
+    def post(self, url, **kwargs):
+        self.calls.append(("POST", url, kwargs))
+        return _RedirectResponse()
+
+
+def test_http_redirect_to_https_is_rejected_without_following_it():
+    session = _RedirectSession()
+    api = AkuvoxAPI("intercom.local", session=session)
+
+    try:
+        asyncio.run(
+            api._request_attempts(
+                "POST", ("/api/user/get",), {"target": "user", "action": "get"}
+            )
+        )
+    except RuntimeError as err:
+        assert "redirect" in str(err).lower()
+    else:
+        raise AssertionError("HTTP redirect was accepted")
+
+    assert session.calls
+    assert all(url.startswith("http://intercom.local:80/") for _, url, _ in session.calls)
+    assert all(kwargs.get("allow_redirects") is False for _, _, kwargs in session.calls)
+    request = api.recent_requests(1)[0]
+    assert request["status"] == 302
+    assert "redirect" in request["error"].lower()
