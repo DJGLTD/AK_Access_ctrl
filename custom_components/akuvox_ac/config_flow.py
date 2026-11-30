@@ -46,8 +46,6 @@ class AkuvoxConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             ): vol.In(AKUVOX_DEVICE_MODELS),
             vol.Optional(CONF_USERNAME, default=""): str,
             vol.Optional(CONF_PASSWORD, default=""): str,
-            vol.Optional("verify_ssl", default=DEFAULT_VERIFY_SSL): bool,
-            vol.Optional("allow_insecure_http", default=False): bool,
         })
         return self.async_show_form(step_id="user", data_schema=schema, errors=errors)
 
@@ -126,8 +124,5 @@ class AkuvoxOptionsFlow(config_entries.OptionsFlow):
             vol.Optional(CONF_DEVICE_GROUPS, default=base.get(CONF_DEVICE_GROUPS, ["Default"])): vol.All(
                 lambda v: v, vol.In(self._groups(self.hass)),  # multi-select emulation done by frontend (list)
             ),
-            vol.Optional(
-                "verify_ssl", default=base.get("verify_ssl", DEFAULT_VERIFY_SSL)
-            ): bool,
         })
         return self.async_show_form(step_id="init", data_schema=schema)

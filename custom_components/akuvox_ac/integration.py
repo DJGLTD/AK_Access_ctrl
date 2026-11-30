@@ -36,11 +36,8 @@ from .const import (
     CONF_DEVICE_TYPE,
     CONF_DEVICE_MODEL,
     CONF_HOST,
-    CONF_PORT,
     CONF_USERNAME,
     CONF_PASSWORD,
-    DEFAULT_USE_HTTPS,
-    DEFAULT_VERIFY_SSL,
     DEFAULT_POLL_INTERVAL,
     DEFAULT_DIAGNOSTICS_HISTORY_LIMIT,
     MIN_DIAGNOSTICS_HISTORY_LIMIT,
@@ -7863,12 +7860,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
 
     api = AkuvoxAPI(
         host=cfg.get(CONF_HOST),
-        port=cfg.get(CONF_PORT, 80),
+        port=80,
         username=cfg.get(CONF_USERNAME) or None,
         password=cfg.get(CONF_PASSWORD) or None,
-        use_https=cfg.get("use_https", DEFAULT_USE_HTTPS),
-        verify_ssl=cfg.get("verify_ssl", DEFAULT_VERIFY_SSL),
-        allow_insecure_http=cfg.get("allow_insecure_http", False),
+        use_https=False,
+        verify_ssl=True,
+        allow_insecure_http=True,
         session=session,
         diagnostics_history_limit=diagnostics_history_limit,
     )
