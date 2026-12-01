@@ -190,7 +190,16 @@ class AkuvoxAPI:
         if not self.username or self.password is None:
             return None
 
-        origin = f"http://{self.host}:80"
+        use_https, port, _verify = self._detected or (False, 80, True)
+        if not use_https:
+            # The web UI's base64 challenge response is reversible. Never send
+            # it over HTTP, including on devices that do not redirect to TLS.
+            return None
+        scheme = "https" if use_https else "http"
+        default_port = 443 if use_https else 80
+        origin = f"{scheme}://{self.host}"
+        if port != default_port:
+            origin += f":{port}"
         headers = {
             "Accept": "application/json, text/plain, */*",
             "Content-Type": "application/json;charset=UTF-8",
@@ -369,7 +378,7 @@ class AkuvoxAPI:
                     url,
                     headers=self._headers(),
                     timeout=5,
-                    auth=self._auth,
+                    auth=None,
                     allow_redirects=False,
                 ) as response:
                     _LOGGER.debug(
@@ -440,11 +449,18 @@ class AkuvoxAPI:
                     "timeout": 15,
                     "auth": None if web_cookie else self._auth,
                 }
+                if not use_https and self.username and self.password is not None:
+                    raise RuntimeError(
+                        "Refusing to send Akuvox credentials over unencrypted HTTP"
+                    )
                 if web_cookie:
+                    origin = f"{scheme}://{self.host}"
+                    if port != (443 if use_https else 80):
+                        origin += f":{port}"
                     request_kwargs["headers"] = {
                         **request_kwargs["headers"],
-                        "Origin": f"{scheme}://{self.host}:{port}",
-                        "Referer": f"{scheme}://{self.host}:{port}/",
+                        "Origin": origin,
+                        "Referer": f"{origin}/",
                         "Cookie": web_cookie,
                     }
                 if method == "POST":
@@ -1532,7 +1548,7 @@ class AkuvoxAPI:
                         url,
                         headers=self._headers(),
                         timeout=5,
-                        auth=self._auth,
+                        auth=None,
                         allow_redirects=False,
                     ) as r:
                         item["status"] = r.status
@@ -1550,7 +1566,7 @@ class AkuvoxAPI:
                         json=payload or {},
                         headers=self._headers(),
                         timeout=5,
-                        auth=self._auth,
+                        auth=None,
                         allow_redirects=False,
                     ) as r:
                         item["status"] = r.status
@@ -1567,7 +1583,7 @@ class AkuvoxAPI:
                         url,
                         headers=self._headers(),
                         timeout=5,
-                        auth=self._auth,
+                        auth=None,
                         allow_redirects=False,
                     ) as r:
                         item["status"] = r.status
@@ -1995,7 +2011,10 @@ class AkuvoxAPI:
         ) -> Dict[str, Any]:
             use_https, port, verify = self._detected or (False, 80, True)
             scheme = "https" if use_https else "http"
-            origin = f"{scheme}://{self.host}:{port}"
+            default_port = 443 if use_https else 80
+            origin = f"{scheme}://{self.host}"
+            if port != default_port:
+                origin += f":{port}"
             cookie = None
             if rel.startswith(("/api/", "/web/")):
                 cookie = await self._web_login_cookie(
@@ -2025,6 +2044,10 @@ class AkuvoxAPI:
             start = time.perf_counter()
 
             try:
+                if not use_https and self.username and self.password is not None:
+                    raise RuntimeError(
+                        "Refusing to upload face data with credentials over unencrypted HTTP"
+                    )
                 _LOGGER.debug(
                     "POST %s (face upload) filename=%s size=%s", url, safe_filename, len(file_bytes)
                 )
@@ -2098,6 +2121,7 @@ class AkuvoxAPI:
                 return await _attempt(use_https, port, verify, rel, field_name)
             return data
 
+        await self._ensure_detected()
         bases: List[Tuple[bool, int, bool]] = [self._detected or (False, 80, True)]
 
         form_field_names = ("file", "importFile")
