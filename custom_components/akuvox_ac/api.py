@@ -2010,6 +2010,8 @@ class AkuvoxAPI:
             field_name: str,
         ) -> Dict[str, Any]:
             use_https, port, verify = self._detected or (False, 80, True)
+            if not use_https:
+                raise RuntimeError("Refusing to upload face data over unencrypted HTTP")
             scheme = "https" if use_https else "http"
             default_port = 443 if use_https else 80
             origin = f"{scheme}://{self.host}"
@@ -2044,10 +2046,6 @@ class AkuvoxAPI:
             start = time.perf_counter()
 
             try:
-                if not use_https and self.username and self.password is not None:
-                    raise RuntimeError(
-                        "Refusing to upload face data with credentials over unencrypted HTTP"
-                    )
                 _LOGGER.debug(
                     "POST %s (face upload) filename=%s size=%s", url, safe_filename, len(file_bytes)
                 )
