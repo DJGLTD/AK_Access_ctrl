@@ -203,3 +203,51 @@ def test_face_upload_uses_https_session_after_device_upgrade(monkeypatch):
     assert upload_posts[0][1].startswith("https://")
     assert upload_posts[0][2]["headers"]["Cookie"] == "token=unit-token"
     assert upload_posts[0][2]["auth"] is None
+
+
+def test_state_changing_api_actions_share_authenticated_https_transport(monkeypatch):
+    monkeypatch.setattr(api_module, "BasicAuth", lambda *_args: ("admin", "test-password"))
+    session = _AkuvoxSession()
+    api = AkuvoxAPI(
+        "intercom.local",
+        username="admin",
+        password="test-password",
+        session=session,
+    )
+    actions = [
+        ("user", "add"),
+        ("user", "set"),
+        ("user", "del"),
+        ("contact", "add"),
+        ("contact", "del"),
+        ("group", "add"),
+        ("group", "del"),
+        ("schedule", "add"),
+        ("schedule", "set"),
+        ("schedule", "del"),
+        ("relay", "open"),
+        ("system", "reboot"),
+        ("config", "set"),
+    ]
+
+    async def _exercise_actions():
+        for target, action in actions:
+            result = await api._request_attempts(
+                "POST",
+                ("/api/",),
+                {"target": target, "action": action, "data": {"item": []}},
+            )
+            assert result["retcode"] == 0
+
+    asyncio.run(_exercise_actions())
+
+    action_calls = [
+        call
+        for call in session.calls
+        if any(call[1].endswith(f"/api/web/{target}/{action}") for target, action in actions)
+    ]
+    assert len(action_calls) == len(actions)
+    assert all(method == "POST" for method, _, _ in action_calls)
+    assert all(url.startswith("https://") for _, url, _ in action_calls)
+    assert all(kwargs["headers"]["Cookie"] == "token=unit-token" for _, _, kwargs in action_calls)
+    assert all(kwargs["auth"] is None for _, _, kwargs in action_calls)
