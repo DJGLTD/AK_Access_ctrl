@@ -107,6 +107,12 @@ def test_health_probe_records_device_https_upgrade():
 
     assert info["ok"] is True
     assert api._detected == (True, 443, False)
+    assert (api.use_https, api.port, api.verify_ssl, api.scheme) == (
+        True,
+        443,
+        False,
+        "https",
+    )
     assert info["attempts"][0]["redirect_location"].startswith("https://intercom.local:443/")
 
 
@@ -129,6 +135,12 @@ def test_detection_probes_https_without_auth_when_http_requires_login(monkeypatc
     asyncio.run(api._ensure_detected())
 
     assert api._detected == (True, 443, False)
+    assert (api.use_https, api.port, api.verify_ssl, api.scheme) == (
+        True,
+        443,
+        False,
+        "https",
+    )
     assert all(kwargs.get("auth") is None for _, _, kwargs in session.calls)
     https_calls = [call for call in session.calls if call[1].startswith("https://")]
     assert https_calls
