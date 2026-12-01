@@ -61,6 +61,11 @@ class _AkuvoxSession:
             return _Response(200, {"retcode": 0, "data": {"encrypt": "challenge"}})
         if url.endswith("/api/web/login/login"):
             return _Response(200, {"retcode": 0, "data": {"token": "unit-token"}})
+        if url.endswith("/api/web/filetool/import?destFile=Face&index="):
+            return _Response(
+                200,
+                {"retcode": 0, "data": {"path": "/mnt/Face/HA001.jpg"}},
+            )
         if url.endswith("/api/web/user/get"):
             return _Response(
                 200,
@@ -171,3 +176,30 @@ def test_http_only_device_never_receives_web_login_credentials(monkeypatch):
     assert session.calls
     assert all(kwargs.get("auth") is None for _, _, kwargs in session.calls)
     assert not any("/api/web/login/login" in url for _, url, _ in session.calls)
+
+
+def test_face_upload_uses_https_session_after_device_upgrade(monkeypatch):
+    monkeypatch.setattr(api_module, "BasicAuth", lambda *_args: ("admin", "test-password"))
+    session = _AkuvoxSession()
+    api = AkuvoxAPI(
+        "intercom.local",
+        username="admin",
+        password="test-password",
+        session=session,
+    )
+
+    result = asyncio.run(api.face_upload(b"synthetic-image", filename="HA001.jpg"))
+
+    assert result["path"] == "/mnt/Face/HA001.jpg"
+    login_posts = [
+        call for call in session.calls if call[1].endswith("/api/web/login/login")
+    ]
+    upload_posts = [
+        call for call in session.calls if "/filetool/import" in call[1]
+    ]
+    assert len(login_posts) == 1
+    assert login_posts[0][1].startswith("https://")
+    assert len(upload_posts) == 1
+    assert upload_posts[0][1].startswith("https://")
+    assert upload_posts[0][2]["headers"]["Cookie"] == "token=unit-token"
+    assert upload_posts[0][2]["auth"] is None
