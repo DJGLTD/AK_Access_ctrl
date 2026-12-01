@@ -41,7 +41,7 @@ class _Session:
         return _Response()
 
 
-def test_user_api_uses_http_port_80_even_with_legacy_https_configuration(monkeypatch):
+def test_user_api_never_sends_credentials_over_http(monkeypatch):
     monkeypatch.setattr(api_module, "BasicAuth", lambda username, password: (username, password))
     session = _Session()
     api = AkuvoxAPI(
@@ -56,18 +56,10 @@ def test_user_api_uses_http_port_80_even_with_legacy_https_configuration(monkeyp
     asyncio.run(api.user_list())
 
     assert session.calls
-    assert all(
-        url.startswith("http://intercom.local:80/")
-        for _method, url, _kwargs in session.calls
-    )
+    assert all(url.startswith("http://intercom.local:80/") for _, url, _ in session.calls)
     assert all(kwargs.get("allow_redirects") is False for _, _, kwargs in session.calls)
-    device_calls = [
-        kwargs
-        for _method, url, kwargs in session.calls
-        if "/new_api/" in url or url.endswith("/api/web/user/get")
-    ]
-    assert device_calls
-    assert all(kwargs.get("auth") == ("installer", "example") for kwargs in device_calls)
+    assert all(kwargs.get("auth") is None for _, _, kwargs in session.calls)
+    assert not any(url.endswith("/api/web/user/get") for _, url, _ in session.calls)
     assert api.use_https is False
     assert api.port == 80
 
@@ -83,6 +75,7 @@ def test_health_probe_uses_only_http_without_tls_options(monkeypatch):
     assert all(url.startswith("http://intercom.local:80/") for _, url, _ in session.calls)
     assert all(kwargs.get("allow_redirects") is False for _, _, kwargs in session.calls)
     assert all("ssl" not in kwargs for _, _, kwargs in session.calls)
+    assert all(kwargs.get("auth") is None for _, _, kwargs in session.calls)
 
 
 def test_health_probe_records_device_https_upgrade():

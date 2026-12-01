@@ -290,7 +290,7 @@ def test_face_upload_uses_only_http_device_endpoints():
     assert api._detected == (False, 80, True)
     assert session.get_urls
     assert all(url.startswith("http://127.0.0.1:80/") for url in session.get_urls)
-    assert all(url.startswith("http://127.0.0.1:80/") for url in session.post_urls)
+    assert all(url.startswith("http://127.0.0.1/") for url in session.post_urls)
     assert session.post_urls[0].startswith("http://")
     assert session.post_kwargs[0]["ssl"] is None
     assert "/api/filetool/import" in session.post_urls[0]
@@ -381,7 +381,31 @@ def test_face_upload_does_not_fall_back_to_https_when_http_fails():
     assert api._detected == (False, 80, True)
     assert session.post_kwargs
     assert all(kwargs["ssl"] is None for kwargs in session.post_kwargs)
-    assert all(url.startswith("http://127.0.0.1:80/") for url in session.post_urls)
+    assert all(url.startswith("http://127.0.0.1/") for url in session.post_urls)
+
+
+def test_face_upload_refuses_to_send_credentials_over_http(monkeypatch):
+    import asyncio
+    from custom_components.akuvox_ac import api as api_module
+
+    monkeypatch.setattr(api_module, "BasicAuth", lambda *_args: object())
+
+    session = _FaceUploadSessionStub()
+    api = AkuvoxAPI(
+        "127.0.0.1",
+        username="installer",
+        password="test-password",
+        session=session,
+    )
+
+    try:
+        asyncio.run(api.face_upload(b"jpg", filename="HA001.jpg"))
+    except RuntimeError as err:
+        assert "unencrypted HTTP" in str(err)
+    else:
+        raise AssertionError("Face data was sent over HTTP with credentials configured")
+
+    assert not session.post_urls
     face_requests = [
         req for req in api.recent_requests(50) if req["diag_type"] == "upload:face"
     ]

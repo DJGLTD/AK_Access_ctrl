@@ -100,6 +100,10 @@ def test_api_uses_device_web_login_and_same_host_https_upgrade(monkeypatch):
         if call[1].startswith("https://")
         and call[1].endswith("/api/web/login/login")
     )
+    assert not any(
+        call[1].startswith("http://") and call[1].endswith("/api/web/login/login")
+        for call in session.calls
+    )
     api_call = next(
         call for call in session.calls if call[1].endswith("/api/web/user/get")
     )
@@ -130,3 +134,40 @@ def test_https_upgrade_rejects_a_redirect_to_another_host():
         assert "same-device" in str(err)
     else:
         raise AssertionError("The client followed a redirect to another host")
+
+
+def test_http_only_device_never_receives_web_login_credentials(monkeypatch):
+    class _HttpOnlySession(_AkuvoxSession):
+        def get(self, url, **kwargs):
+            self.calls.append(("GET", url, kwargs))
+            return _Response(200, {"retcode": 0, "data": {"item": []}})
+
+        def post(self, url, **kwargs):
+            self.calls.append(("POST", url, kwargs))
+            return _Response(200, {"retcode": 0, "data": {"encrypt": "challenge"}})
+
+    monkeypatch.setattr(api_module, "BasicAuth", lambda *_args: ("admin", "test-password"))
+    session = _HttpOnlySession()
+    api = AkuvoxAPI(
+        "intercom.local",
+        username="admin",
+        password="test-password",
+        session=session,
+    )
+
+    try:
+        asyncio.run(
+            api._request_attempts(
+                "POST",
+                ("/api/user/get",),
+                {"target": "user", "action": "get"},
+            )
+        )
+    except RuntimeError as err:
+        assert "unencrypted HTTP" in str(err)
+    else:
+        raise AssertionError("The client sent credentials to an HTTP-only device")
+
+    assert session.calls
+    assert all(kwargs.get("auth") is None for _, _, kwargs in session.calls)
+    assert not any("/api/web/login/login" in url for _, url, _ in session.calls)
