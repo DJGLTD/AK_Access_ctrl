@@ -296,6 +296,14 @@ class AkuvoxAPI:
             return None
         return target_url
 
+    def _set_detected_transport(self, use_https: bool, port: int, verify: bool) -> None:
+        """Keep the effective transport visible to diagnostics consumers."""
+        self._detected = (use_https, port, verify)
+        self.use_https = use_https
+        self.port = port
+        self.verify_ssl = verify if use_https else None
+        self.scheme = "https" if use_https else "http"
+
     async def _request_json(self, method: str, url: str, **kwargs: Any) -> Dict[str, Any]:
         """Make one request, following only a same-device HTTP-to-HTTPS 307/308."""
         request = self._session.post if method.upper() == "POST" else self._session.get
@@ -336,7 +344,7 @@ class AkuvoxAPI:
 
         secure_kwargs = dict(kwargs)
         secure_kwargs["ssl"] = False
-        self._detected = (True, 443, False)
+        self._set_detected_transport(True, 443, False)
         secure_headers = dict(secure_kwargs.get("headers") or {})
         target_parts = urlsplit(target_url)
         target_host = target_parts.hostname or self.host
@@ -390,7 +398,7 @@ class AkuvoxAPI:
                         response.status,
                         str(response.headers.get("Location") or ""),
                     ):
-                        self._detected = (True, 443, False)
+                        self._set_detected_transport(True, 443, False)
                         return
                     if 200 <= response.status < 300 or 400 <= response.status < 500:
                         http_available = True
@@ -419,13 +427,13 @@ class AkuvoxAPI:
                         response.reason,
                     )
                     if 200 <= response.status < 300 or 400 <= response.status < 500:
-                        self._detected = (True, 443, False)
+                        self._set_detected_transport(True, 443, False)
                         return
             except Exception as err:
                 _LOGGER.debug("Akuvox HTTPS probe failed: %s -> %s", url, err)
 
         if http_available:
-            self._detected = (False, 80, True)
+            self._set_detected_transport(False, 80, True)
 
     # -------------------- low-level request helpers --------------------
     async def _request_attempts(
@@ -1655,9 +1663,9 @@ class AkuvoxAPI:
                 int(successful_attempt.get("status") or 0),
                 redirect,
             ):
-                self._detected = (True, 443, False)
+                self._set_detected_transport(True, 443, False)
             else:
-                self._detected = (False, 80, True)
+                self._set_detected_transport(False, 80, True)
 
         return {"ok": ok, "attempts": attempts}
 
