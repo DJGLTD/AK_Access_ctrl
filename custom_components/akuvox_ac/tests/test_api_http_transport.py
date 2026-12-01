@@ -1,4 +1,4 @@
-"""Akuvox's local API must use its working HTTP listener on port 80."""
+"""Akuvox transport must honor HTTP and safe same-device HTTPS upgrades."""
 
 import asyncio
 
@@ -9,6 +9,7 @@ from custom_components.akuvox_ac import api as api_module
 class _Response:
     status = 200
     reason = "OK"
+    headers = {}
 
     async def __aenter__(self):
         return self
@@ -60,7 +61,13 @@ def test_user_api_uses_http_port_80_even_with_legacy_https_configuration(monkeyp
         for _method, url, _kwargs in session.calls
     )
     assert all(kwargs.get("allow_redirects") is False for _, _, kwargs in session.calls)
-    assert all(kwargs.get("auth") == ("installer", "example") for _, _, kwargs in session.calls)
+    device_calls = [
+        kwargs
+        for _method, url, kwargs in session.calls
+        if "/new_api/" in url or url.endswith("/api/web/user/get")
+    ]
+    assert device_calls
+    assert all(kwargs.get("auth") == ("installer", "example") for kwargs in device_calls)
     assert api.use_https is False
     assert api.port == 80
 
@@ -76,6 +83,29 @@ def test_health_probe_uses_only_http_without_tls_options(monkeypatch):
     assert all(url.startswith("http://intercom.local:80/") for _, url, _ in session.calls)
     assert all(kwargs.get("allow_redirects") is False for _, _, kwargs in session.calls)
     assert all("ssl" not in kwargs for _, _, kwargs in session.calls)
+
+
+def test_health_probe_records_device_https_upgrade():
+    class _UpgradeResponse(_Response):
+        status = 308
+        reason = "Permanent Redirect"
+        headers = {
+            "Location": "https://intercom.local:443/api/system/status"
+        }
+
+    class _UpgradeSession(_Session):
+        def get(self, url, **kwargs):
+            self.calls.append(("GET", url, kwargs))
+            return _UpgradeResponse()
+
+    session = _UpgradeSession()
+    api = AkuvoxAPI("intercom.local", session=session)
+
+    info = asyncio.run(api.ping_info())
+
+    assert info["ok"] is True
+    assert api._detected == (True, 443, False)
+    assert info["attempts"][0]["redirect_location"].startswith("https://intercom.local:443/")
 
 
 class _RedirectResponse(_Response):
@@ -100,7 +130,7 @@ class _RedirectSession(_Session):
         return _RedirectResponse()
 
 
-def test_http_redirect_to_https_is_rejected_without_following_it():
+def test_non_upgrade_redirect_is_rejected_without_following_it():
     session = _RedirectSession()
     api = AkuvoxAPI("intercom.local", session=session)
 
@@ -118,6 +148,6 @@ def test_http_redirect_to_https_is_rejected_without_following_it():
     assert session.calls
     assert all(url.startswith("http://intercom.local:80/") for _, url, _ in session.calls)
     assert all(kwargs.get("allow_redirects") is False for _, _, kwargs in session.calls)
+    assert not any(url.startswith("https://") for _, url, _ in session.calls)
     request = api.recent_requests(1)[0]
-    assert request["status"] == 302
     assert "redirect" in request["error"].lower()

@@ -19,6 +19,7 @@ class _ResponseStub:
         self.reason = "stub"
         self._data = data
         self._body = body
+        self.headers = {}
 
     async def json(self, content_type=None):
         if self._data is None:

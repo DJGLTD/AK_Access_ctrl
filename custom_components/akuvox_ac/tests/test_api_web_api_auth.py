@@ -1,0 +1,132 @@
+"""Regression tests for the Akuvox web-session API transport."""
+
+import asyncio
+import base64
+
+from custom_components.akuvox_ac import api as api_module
+from custom_components.akuvox_ac.api import AkuvoxAPI
+
+
+class _Response:
+    def __init__(self, status=200, body=None, headers=None):
+        self.status = status
+        self.reason = "OK" if status == 200 else "Redirect"
+        self.body = body or {}
+        self.headers = headers or {}
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_args):
+        return False
+
+    async def json(self, content_type=None):
+        return self.body
+
+    async def text(self):
+        return ""
+
+    def raise_for_status(self):
+        if self.status >= 400:
+            raise RuntimeError(f"HTTP {self.status}")
+
+
+class _AkuvoxSession:
+    def __init__(self):
+        self.calls = []
+
+    @staticmethod
+    def _https_location(url):
+        return url.replace("http://", "https://").replace(":80/", ":443/")
+
+    def get(self, url, **kwargs):
+        self.calls.append(("GET", url, kwargs))
+        if url.startswith("http://"):
+            return _Response(
+                308,
+                headers={"Location": self._https_location(url)},
+            )
+        if url.endswith("/api/web/login/set"):
+            return _Response(200, {"retcode": 0, "data": {"encrypt": "challenge"}})
+        return _Response(200, {"retcode": 0, "data": {"item": []}})
+
+    def post(self, url, **kwargs):
+        self.calls.append(("POST", url, kwargs))
+        if url.startswith("http://"):
+            return _Response(
+                308,
+                headers={"Location": self._https_location(url)},
+            )
+        if url.endswith("/api/web/login/set"):
+            return _Response(200, {"retcode": 0, "data": {"encrypt": "challenge"}})
+        if url.endswith("/api/web/login/login"):
+            return _Response(200, {"retcode": 0, "data": {"token": "unit-token"}})
+        if url.endswith("/api/web/user/get"):
+            return _Response(
+                200,
+                {"retcode": 0, "data": {"item": [{"ID": "1"}], "num": 1}},
+            )
+        return _Response(200, {"retcode": 0, "data": {"item": []}})
+
+
+def test_api_uses_device_web_login_and_same_host_https_upgrade(monkeypatch):
+    monkeypatch.setattr(api_module, "BasicAuth", lambda *_args: ("admin", "test-password"))
+    session = _AkuvoxSession()
+    api = AkuvoxAPI(
+        "intercom.local",
+        username="admin",
+        password="test-password",
+        session=session,
+    )
+
+    result = asyncio.run(
+        api._request_attempts(
+            "POST",
+            ("/api/user/get",),
+            {"target": "user", "action": "get"},
+        )
+    )
+
+    assert result["data"]["item"] == [{"ID": "1"}]
+    challenge_call = next(
+        call
+        for call in session.calls
+        if call[1].startswith("https://")
+        and call[1].endswith("/api/web/login/set")
+    )
+    login_call = next(
+        call
+        for call in session.calls
+        if call[1].startswith("https://")
+        and call[1].endswith("/api/web/login/login")
+    )
+    api_call = next(
+        call for call in session.calls if call[1].endswith("/api/web/user/get")
+    )
+
+    assert challenge_call[0] == "POST"
+    assert login_call[0] == "POST"
+    assert challenge_call[2]["ssl"] is False
+    assert challenge_call[2]["headers"]["Origin"] == "https://intercom.local"
+    assert login_call[2]["json"]["data"]["password"] == base64.b64encode(
+        b"challengetest-password"
+    ).decode("ascii")
+    assert api_call[2]["headers"]["Cookie"] == "token=unit-token"
+    assert api_call[2].get("auth") is None
+    assert api_call[2]["ssl"] is False
+    assert all(call[2].get("allow_redirects") is False for call in session.calls)
+
+
+def test_https_upgrade_rejects_a_redirect_to_another_host():
+    class _ExternalRedirectSession:
+        def get(self, url, **kwargs):
+            return _Response(308, headers={"Location": "https://attacker.invalid/api/"})
+
+    api = AkuvoxAPI("intercom.local", session=_ExternalRedirectSession())
+
+    try:
+        asyncio.run(api._request_json("GET", "http://intercom.local:80/api/"))
+    except RuntimeError as err:
+        assert "same-device" in str(err)
+    else:
+        raise AssertionError("The client followed a redirect to another host")
