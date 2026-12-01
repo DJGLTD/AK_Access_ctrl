@@ -43,7 +43,13 @@ class _Session:
 
 def test_user_api_never_sends_credentials_over_http(monkeypatch):
     monkeypatch.setattr(api_module, "BasicAuth", lambda username, password: (username, password))
-    session = _Session()
+    class _HttpOnlySession(_Session):
+        def get(self, url, **kwargs):
+            if url.startswith("https://"):
+                raise RuntimeError("no HTTPS listener")
+            return super().get(url, **kwargs)
+
+    session = _HttpOnlySession()
     api = AkuvoxAPI(
         "intercom.local",
         port=443,
@@ -56,7 +62,10 @@ def test_user_api_never_sends_credentials_over_http(monkeypatch):
     asyncio.run(api.user_list())
 
     assert session.calls
-    assert all(url.startswith("http://intercom.local:80/") for _, url, _ in session.calls)
+    assert all(
+        url.startswith(("http://intercom.local:80/", "https://intercom.local:443/"))
+        for _, url, _ in session.calls
+    )
     assert all(kwargs.get("allow_redirects") is False for _, _, kwargs in session.calls)
     assert all(kwargs.get("auth") is None for _, _, kwargs in session.calls)
     assert not any(url.endswith("/api/web/user/get") for _, url, _ in session.calls)
@@ -101,6 +110,31 @@ def test_health_probe_records_device_https_upgrade():
     assert info["attempts"][0]["redirect_location"].startswith("https://intercom.local:443/")
 
 
+def test_detection_probes_https_without_auth_when_http_requires_login(monkeypatch):
+    class _HttpsOnlySession(_Session):
+        def get(self, url, **kwargs):
+            self.calls.append(("GET", url, kwargs))
+            if url.startswith("http://"):
+                return _Response401()
+            return _Response401()
+
+    class _Response401(_Response):
+        status = 401
+        reason = "Unauthorized"
+
+    monkeypatch.setattr(api_module, "BasicAuth", lambda *_args: object())
+    session = _HttpsOnlySession()
+    api = AkuvoxAPI("intercom.local", username="installer", password="example", session=session)
+
+    asyncio.run(api._ensure_detected())
+
+    assert api._detected == (True, 443, False)
+    assert all(kwargs.get("auth") is None for _, _, kwargs in session.calls)
+    https_calls = [call for call in session.calls if call[1].startswith("https://")]
+    assert https_calls
+    assert all(call[2]["ssl"] is False for call in https_calls)
+
+
 class _RedirectResponse(_Response):
     status = 302
     reason = "Found"
@@ -139,8 +173,15 @@ def test_non_upgrade_redirect_is_rejected_without_following_it():
         raise AssertionError("HTTP redirect was accepted")
 
     assert session.calls
-    assert all(url.startswith("http://intercom.local:80/") for _, url, _ in session.calls)
+    assert all(
+        url.startswith(("http://intercom.local:80/", "https://intercom.local:443/"))
+        for _, url, _ in session.calls
+    )
     assert all(kwargs.get("allow_redirects") is False for _, _, kwargs in session.calls)
-    assert not any(url.startswith("https://") for _, url, _ in session.calls)
+    assert not any(
+        url.startswith("https://intercom.local:443/api/user/get")
+        for _, url, _ in session.calls
+    )
+    assert not any("attacker" in url for _, url, _ in session.calls)
     request = api.recent_requests(1)[0]
     assert "redirect" in request["error"].lower()

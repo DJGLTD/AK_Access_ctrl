@@ -145,6 +145,8 @@ def test_http_only_device_never_receives_web_login_credentials(monkeypatch):
     class _HttpOnlySession(_AkuvoxSession):
         def get(self, url, **kwargs):
             self.calls.append(("GET", url, kwargs))
+            if url.startswith("https://"):
+                raise RuntimeError("no HTTPS listener")
             return _Response(200, {"retcode": 0, "data": {"item": []}})
 
         def post(self, url, **kwargs):

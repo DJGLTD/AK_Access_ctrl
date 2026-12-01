@@ -135,6 +135,8 @@ class _FaceUploadAllFailSessionStub(_FaceUploadSessionStub):
     def get(self, url, **kwargs):
         self.get_urls.append(url)
         self.get_kwargs.append(kwargs)
+        if url.startswith("https://"):
+            return _RequestContextStub(_ResponseStub(503, body="tls unavailable"))
         return _RequestContextStub(_ResponseStub(200, {"retcode": 0}))
 
     def post(self, url, **kwargs):
@@ -288,7 +290,10 @@ def test_face_upload_refuses_to_send_biometric_data_over_http():
         raise AssertionError("Face image was uploaded over HTTP")
     assert api._detected == (False, 80, True)
     assert session.get_urls
-    assert all(url.startswith("http://127.0.0.1:80/") for url in session.get_urls)
+    assert all(
+        url.startswith(("http://127.0.0.1:80/", "https://127.0.0.1:443/"))
+        for url in session.get_urls
+    )
     assert not session.post_urls
 
 
