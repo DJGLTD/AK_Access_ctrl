@@ -76,9 +76,7 @@ class _FaceUploadNoPathSessionStub(_FaceUploadSessionStub):
     def post(self, url, **kwargs):
         self.post_urls.append(url)
         self.post_kwargs.append(kwargs)
-        if url.startswith("http://"):
-            return _RequestContextStub(_ResponseStub(200, {"retcode": 0}))
-        return _RequestContextStub(_ResponseStub(503, body="tls unavailable"))
+        return _RequestContextStub(_ResponseStub(200, {"retcode": 0}))
 
 
 class _FaceUploadExpiredSessionStub(_FaceUploadSessionStub):
@@ -105,8 +103,6 @@ class _FaceUploadWebFallbackSessionStub(_FaceUploadSessionStub):
     def post(self, url, **kwargs):
         self.post_urls.append(url)
         self.post_kwargs.append(kwargs)
-        if not url.startswith("http://"):
-            return _RequestContextStub(_ResponseStub(503, body="tls unavailable"))
         if "/api/web/filetool/import" in url or "/web/filetool/import" in url:
             return self._web_response(url, **kwargs)
         return _RequestContextStub(
@@ -278,38 +274,40 @@ def test_normalize_user_set_preserves_face_url_field():
     assert normalized[0]["FaceRegisterStatus"] == "1"
 
 
-def test_face_upload_uses_only_http_device_endpoints():
+def test_face_upload_refuses_to_send_biometric_data_over_http():
     import asyncio
 
     session = _FaceUploadSessionStub()
     api = AkuvoxAPI("127.0.0.1", port=80, username="", password="", session=session)
 
-    result = asyncio.run(api.face_upload(b"jpg", filename="HA001.jpg"))
-
-    assert result["path"] == "/mnt/Face/HA001.jpg"
+    try:
+        asyncio.run(api.face_upload(b"jpg", filename="HA001.jpg"))
+    except RuntimeError as err:
+        assert "unencrypted HTTP" in str(err)
+    else:
+        raise AssertionError("Face image was uploaded over HTTP")
     assert api._detected == (False, 80, True)
     assert session.get_urls
     assert all(url.startswith("http://127.0.0.1:80/") for url in session.get_urls)
-    assert all(url.startswith("http://127.0.0.1/") for url in session.post_urls)
-    assert session.post_urls[0].startswith("http://")
-    assert session.post_kwargs[0]["ssl"] is None
-    assert "/api/filetool/import" in session.post_urls[0]
-    assert b'name="file"; filename="HA001.jpg"' in session.post_kwargs[0]["data"]
-    assert session.post_kwargs[0]["headers"]["Content-Type"].startswith("multipart/form-data; boundary=")
+    assert not session.post_urls
 
 
-def test_face_upload_does_not_set_tls_options_for_http():
+def test_http_face_upload_is_blocked_before_upload_request():
     import asyncio
 
     session = _FaceUploadSessionStub()
     api = AkuvoxAPI("127.0.0.1", port=80, username="", password="", session=session)
 
-    asyncio.run(api.face_upload(b"jpg", filename="HA001.jpg"))
+    try:
+        asyncio.run(api.face_upload(b"jpg", filename="HA001.jpg"))
+    except RuntimeError as err:
+        assert "unencrypted HTTP" in str(err)
+    else:
+        raise AssertionError("Face image was uploaded over HTTP")
 
     assert api.verify_ssl is None
     assert api.scheme == "http"
-    assert session.post_kwargs
-    assert all(kwargs["ssl"] is None for kwargs in session.post_kwargs)
+    assert not session.post_kwargs
     face_requests = [
         req for req in api.recent_requests(10) if req["diag_type"] == "upload:face"
     ]
@@ -321,6 +319,7 @@ def test_face_upload_uses_web_session_cookie_for_web_import_endpoint():
 
     session = _FaceUploadWebFallbackSessionStub()
     api = AkuvoxAPI("127.0.0.1", port=80, username="", password="", session=session)
+    api._detected = (True, 443, False)
 
     async def _fake_web_login_cookie(**_kwargs):
         return "token=fake"
@@ -343,6 +342,7 @@ def test_face_upload_retries_expired_web_session():
 
     session = _FaceUploadExpiredWebFallbackSessionStub()
     api = AkuvoxAPI("127.0.0.1", port=80, username="", password="", session=session)
+    api._detected = (True, 443, False)
     issued_tokens = []
 
     async def _fake_web_login_cookie(**_kwargs):
@@ -379,9 +379,8 @@ def test_face_upload_does_not_fall_back_to_https_when_http_fails():
         raise AssertionError("face_upload unexpectedly succeeded")
 
     assert api._detected == (False, 80, True)
-    assert session.post_kwargs
-    assert all(kwargs["ssl"] is None for kwargs in session.post_kwargs)
-    assert all(url.startswith("http://127.0.0.1/") for url in session.post_urls)
+    assert not session.post_kwargs
+    assert not session.post_urls
 
 
 def test_face_upload_refuses_to_send_credentials_over_http(monkeypatch):
@@ -417,6 +416,7 @@ def test_face_upload_infers_device_face_path_when_upload_response_has_no_path():
 
     session = _FaceUploadNoPathSessionStub()
     api = AkuvoxAPI("127.0.0.1", port=80, username="", password="", session=session)
+    api._detected = (True, 443, False)
 
     result = asyncio.run(api.face_upload(b"jpg", filename="HA001.jpg"))
 
