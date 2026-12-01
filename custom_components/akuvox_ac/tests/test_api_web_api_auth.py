@@ -207,6 +207,24 @@ def test_face_upload_uses_https_session_after_device_upgrade(monkeypatch):
     assert upload_posts[0][2]["auth"] is None
 
 
+def test_face_upload_honors_explicit_certificate_verification(monkeypatch):
+    monkeypatch.setattr(api_module, "BasicAuth", lambda *_args: ("admin", "test-password"))
+    session = _AkuvoxSession()
+    api = AkuvoxAPI(
+        "intercom.local",
+        username="admin",
+        password="test-password",
+        verify_ssl=True,
+        session=session,
+    )
+
+    asyncio.run(api.face_upload(b"synthetic-image", filename="HA001.jpg"))
+
+    https_calls = [call for call in session.calls if call[1].startswith("https://")]
+    assert https_calls
+    assert all(kwargs["ssl"] is True for _, _, kwargs in https_calls)
+
+
 def test_state_changing_api_actions_share_authenticated_https_transport(monkeypatch):
     monkeypatch.setattr(api_module, "BasicAuth", lambda *_args: ("admin", "test-password"))
     session = _AkuvoxSession()

@@ -140,6 +140,28 @@ def test_https_detection_preserves_explicit_certificate_verification():
     assert all(call[2].get("ssl") is not False for call in https_calls)
 
 
+def test_https_upgrade_honors_explicit_certificate_verification():
+    class _UpgradeResponse(_Response):
+        status = 308
+        headers = {"Location": "https://intercom.local:443/api/"}
+
+    class _UpgradeSession(_Session):
+        def get(self, url, **kwargs):
+            self.calls.append(("GET", url, kwargs))
+            if url.startswith("http://"):
+                return _UpgradeResponse()
+            return _Response()
+
+    session = _UpgradeSession()
+    api = AkuvoxAPI("intercom.local", verify_ssl=True, session=session)
+
+    asyncio.run(api._request_json("GET", "http://intercom.local:80/api/"))
+
+    https_calls = [call for call in session.calls if call[1].startswith("https://")]
+    assert len(https_calls) == 1
+    assert https_calls[0][2]["ssl"] is True
+
+
 def test_health_probe_records_device_https_upgrade():
     class _UpgradeResponse(_Response):
         status = 308
