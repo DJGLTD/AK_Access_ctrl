@@ -101,7 +101,7 @@ class AkuvoxAPI:
         username: Optional[str] = None,
         password: Optional[str] = None,
         use_https: bool = False,
-        verify_ssl: bool = True,
+        verify_ssl: bool = False,
         session: Optional[ClientSession] = None,
         diagnostics_history_limit: Optional[int] = None,
     ):
@@ -109,6 +109,7 @@ class AkuvoxAPI:
         self.port = 80
         self.username = username
         self.password = password
+        self._verify_ssl = bool(verify_ssl)
         # Keep legacy transport arguments accepted, but Akuvox device requests
         # always use the device's HTTP API on port 80.
         self.use_https = False
@@ -310,8 +311,10 @@ class AkuvoxAPI:
         kwargs["allow_redirects"] = False
         if urlsplit(url).scheme.lower() == "https":
             # Akuvox commonly ships with a self-signed certificate.  This is
-            # restricted to the configured device host and its HTTPS API.
-            kwargs["ssl"] = False
+            # restricted to the configured device host and its HTTPS API. The
+            # default is unverified for out-of-box self-signed interoperability;
+            # an explicit verify_ssl=True setting restores normal verification.
+            kwargs["ssl"] = self._verify_ssl
 
         async def _read_response(response: Any, request_url: str) -> Dict[str, Any]:
             text = None
@@ -343,8 +346,8 @@ class AkuvoxAPI:
                 return await _read_response(response, url)
 
         secure_kwargs = dict(kwargs)
-        secure_kwargs["ssl"] = False
-        self._set_detected_transport(True, 443, False)
+        secure_kwargs["ssl"] = self._verify_ssl
+        self._set_detected_transport(True, 443, self._verify_ssl)
         secure_headers = dict(secure_kwargs.get("headers") or {})
         target_parts = urlsplit(target_url)
         target_host = target_parts.hostname or self.host
@@ -398,7 +401,7 @@ class AkuvoxAPI:
                         response.status,
                         str(response.headers.get("Location") or ""),
                     ):
-                        self._set_detected_transport(True, 443, False)
+                        self._set_detected_transport(True, 443, self._verify_ssl)
                         return
                     if 200 <= response.status < 300 or 400 <= response.status < 500:
                         http_available = True
@@ -417,7 +420,7 @@ class AkuvoxAPI:
                     headers=self._headers(),
                     timeout=5,
                     auth=None,
-                    ssl=False,
+                    ssl=self._verify_ssl,
                     allow_redirects=False,
                 ) as response:
                     _LOGGER.debug(
@@ -427,7 +430,7 @@ class AkuvoxAPI:
                         response.reason,
                     )
                     if 200 <= response.status < 300 or 400 <= response.status < 500:
-                        self._set_detected_transport(True, 443, False)
+                        self._set_detected_transport(True, 443, self._verify_ssl)
                         return
             except Exception as err:
                 _LOGGER.debug("Akuvox HTTPS probe failed: %s -> %s", url, err)
@@ -509,7 +512,7 @@ class AkuvoxAPI:
                 entry["url"] = result["url"]
                 entry["scheme"] = urlsplit(result["url"]).scheme
                 entry["port"] = urlsplit(result["url"]).port or 443
-                entry["verify_ssl"] = False if entry["scheme"] == "https" else None
+                entry["verify_ssl"] = self._verify_ssl if entry["scheme"] == "https" else None
                 entry["ok"] = 200 <= result["status"] < 400
                 retcode, message = self._parse_result_status(data)
                 if retcode is not None and not _retcode_is_success(retcode):
@@ -1663,9 +1666,15 @@ class AkuvoxAPI:
                 int(successful_attempt.get("status") or 0),
                 redirect,
             ):
-                self._set_detected_transport(True, 443, False)
+                self._set_detected_transport(True, 443, self._verify_ssl)
             else:
-                self._set_detected_transport(False, 80, True)
+                # A non-redirecting HTTP response (for example 401) only proves
+                # that something answered on port 80. Verify whether the API is
+                # also available on HTTPS before locking the transport to HTTP;
+                # credentialed API requests intentionally refuse plaintext.
+                await self._ensure_detected()
+                if self._detected is None:
+                    self._set_detected_transport(False, 80, True)
 
         return {"ok": ok, "attempts": attempts}
 
@@ -2112,14 +2121,14 @@ class AkuvoxAPI:
                     headers=request_headers,
                     timeout=30,
                     auth=None if cookie else self._auth,
-                    ssl=False if use_https else None,
+                    ssl=self._verify_ssl if use_https else None,
                 )
                 data = result["data"]
                 entry["status"] = result["status"]
                 entry["url"] = result["url"]
                 entry["scheme"] = urlsplit(result["url"]).scheme
                 entry["port"] = urlsplit(result["url"]).port or 443
-                entry["verify_ssl"] = False if entry["scheme"] == "https" else None
+                entry["verify_ssl"] = self._verify_ssl if entry["scheme"] == "https" else None
                 entry["ok"] = 200 <= result["status"] < 400
                 entry["response_excerpt"] = (
                     _truncate_string(result["text"])
