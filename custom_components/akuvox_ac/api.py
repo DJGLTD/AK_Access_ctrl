@@ -371,6 +371,7 @@ class AkuvoxAPI:
         """Detect whether the local API requires HTTPS."""
         if self._detected:
             return
+        http_available = False
         for path in ("/api/system/status", "/api/"):
             url = f"http://{self.host}:80{path}"
             try:
@@ -392,10 +393,39 @@ class AkuvoxAPI:
                         self._detected = (True, 443, False)
                         return
                     if 200 <= response.status < 300 or 400 <= response.status < 500:
-                        self._detected = (False, 80, True)
-                        return
+                        http_available = True
             except Exception as err:
                 _LOGGER.debug("Akuvox probe failed: %s -> %s", url, err)
+
+        # Some firmware only reveals the HTTPS API to an unauthenticated client;
+        # probing HTTP with credentials would disclose them before a redirect.
+        # Test HTTPS directly without credentials before accepting HTTP as the
+        # device transport.
+        for path in ("/api/system/status", "/api/"):
+            url = f"https://{self.host}:443{path}"
+            try:
+                async with self._session.get(
+                    url,
+                    headers=self._headers(),
+                    timeout=5,
+                    auth=None,
+                    ssl=False,
+                    allow_redirects=False,
+                ) as response:
+                    _LOGGER.debug(
+                        "Akuvox HTTPS probe %s -> %s %s",
+                        url,
+                        response.status,
+                        response.reason,
+                    )
+                    if 200 <= response.status < 300 or 400 <= response.status < 500:
+                        self._detected = (True, 443, False)
+                        return
+            except Exception as err:
+                _LOGGER.debug("Akuvox HTTPS probe failed: %s -> %s", url, err)
+
+        if http_available:
+            self._detected = (False, 80, True)
 
     # -------------------- low-level request helpers --------------------
     async def _request_attempts(
