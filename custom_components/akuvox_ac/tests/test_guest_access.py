@@ -45,6 +45,7 @@ def test_parse_hikvision_isapi_anpr_xml_notification():
         "license_plate": "AB12CDE",
         "plate_face": "",
         "entrance_direction": "",
+        "timestamp": "",
     }
 
 
@@ -67,6 +68,14 @@ def test_hikvision_direction_mapping_classifies_arrival_and_departure():
         b'</ANPR></EventNotificationAlert>'
     )
     assert rear_payload["plate_face"] == "rear"
+
+
+def test_hikvision_event_timestamp_is_retained():
+    parsed = parse_hikvision_notification(
+        b'<EventNotificationAlert><eventType>ANPR</eventType><dateTime>2026-12-01T10:15:00+00:00</dateTime>'
+        b'<licensePlate>AB12CDE</licensePlate></EventNotificationAlert>'
+    )
+    assert parsed["timestamp"] == "2026-12-01T10:15:00+00:00"
 
 
 def test_hikvision_entry_direction_overrides_front_rear_mapping():
@@ -346,7 +355,13 @@ def test_hikvision_webhook_checks_camera_secret_and_ip_then_matches_active_plate
         "guest_users": {}, "guest_actions": {},
         "anpr_cameras": {"drive": {"username": username, "digest_ha1": hikvision_digest_ha1(username, realm, password), "realm": realm, "entry_id": "gate-entry", "enabled": True, "remote_ip": "192.168.1.20"}},
     }, get_credential_prompts=lambda: {"anpr": True})
-    root = {"settings_store": settings, "users_store": users, "gate-entry": {"options": {"participate_in_sync": True, "sync_groups": ["Default"]}}}
+    stored_events = []
+
+    class HistoryStore:
+        async def async_add_event(self, event, event_id):
+            stored_events.append((event, event_id))
+
+    root = {"settings_store": settings, "users_store": users, "anpr_history_store": HistoryStore(), "gate-entry": {"options": {"participate_in_sync": True, "sync_groups": ["Default"]}}}
     hass = SimpleNamespace(data={"akuvox_ac": root})
     called = []
 
@@ -388,7 +403,8 @@ def test_hikvision_webhook_checks_camera_secret_and_ip_then_matches_active_plate
         f'qop=auth, nc={nonce_count}, cnonce="{cnonce}", response="{response_hash}", algorithm=MD5'
     )}
     result = asyncio.run(http_module.AkuvoxHikvisionANPR().post(Request(), "drive"))
-    assert result["args"][0] == {"ok": True, "matched": True, "direction": "arrived", "entry_id": "gate-entry"}
+    assert result["args"][0] == {"ok": True, "matched": True, "direction": "arrived", "access_granted": True, "entry_id": "gate-entry"}
+    assert stored_events[0][0]["plate"] == "AB12CDE"
     assert called[0]["triggered_by_name"] == "Steve"
     assert called[0]["event_label"] == "Steve arrived (ANPR)"
 

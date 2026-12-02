@@ -97,6 +97,7 @@ from .guest_access import (
     verify_guest_secret,
     verify_hikvision_digest,
 )
+from .anpr_history import build_vehicle_summary
 
 COMPONENT_ROOT = Path(__file__).parent
 STATIC_ROOT = COMPONENT_ROOT / "www"
@@ -1716,6 +1717,9 @@ DASHBOARD_ROUTES: Dict[str, str] = {
     "event-history-mob": "event_history-mob",
     "event_history-mob": "event_history-mob",
     "event_history-mob.html": "event_history-mob",
+    "anpr-history": "anpr_history",
+    "anpr_history": "anpr_history",
+    "anpr_history.html": "anpr_history",
     "schedules": "schedules",
     "schedules.html": "schedules",
     "schedules-mob": "schedules-mob",
@@ -8669,26 +8673,55 @@ class AkuvoxHikvisionANPR(HomeAssistantView):
                     normalize_license_plate(item)
                     for item in _extract_license_plates(profile)
                 }:
-                    if direction == "arrived" and not _anpr_user_is_allowed_for_device(
-                        profile, root, str(camera.get("entry_id") or ""), settings
-                    ):
-                        continue
-                    if direction == "left" and str(profile.get("status") or "active").strip().lower() != "active":
-                        continue
                     plate_match = (str(user_id), profile)
                     break
-        if not plate_match:
-            return web.json_response({"ok": True, "matched": False})
-        user_id, profile = plate_match
+        user_id, profile = plate_match if plate_match else ("", {})
+        user_name = str(profile.get("name") or user_id) if profile else ""
+        assigned = bool(plate_match)
+        active_user = str(profile.get("status") or "active").strip().lower() == "active" if assigned else False
+        authorized = bool(
+            assigned and active_user and direction == "arrived"
+            and _anpr_user_is_allowed_for_device(
+                profile, root, str(camera.get("entry_id") or ""), settings
+            )
+        )
+        event_result = "unassigned" if not assigned else ("authorized" if authorized else ("observed" if direction == "left" else "unauthorized"))
+        history_store = root.get("anpr_history_store")
+        if history_store and hasattr(history_store, "async_add_event"):
+            try:
+                await history_store.async_add_event({
+                    "plate": parsed["license_plate"],
+                    "timestamp": parsed.get("timestamp") or dt_util.now().isoformat(),
+                    "direction": direction,
+                    "camera_id": camera_id,
+                    "camera_name": str(camera.get("display_name") or camera_id),
+                    "result": event_result,
+                    "user_id": user_id,
+                    "user_name": user_name,
+                }, digest)
+            except Exception:
+                _LOGGER.error("Unable to persist ANPR detection history")
+                return web.json_response({"ok": False, "error": "ANPR history unavailable"}, status=503)
+        else:
+            _LOGGER.error("ANPR history store is unavailable; detection was not processed")
+            return web.json_response({"ok": False, "error": "ANPR history unavailable"}, status=503)
+        if not assigned:
+            seen[digest] = time.time()
+            root["anpr_seen_events"] = seen
+            return web.json_response({"ok": True, "matched": False, "direction": direction})
         try:
-            user_name = str(profile.get("name") or user_id)
             if direction == "left":
-                await _record_anpr_departure(
-                    hass, root, entry_id=str(camera.get("entry_id") or ""),
-                    user_id=user_id, user_name=user_name,
-                    camera_name=str(camera.get("display_name") or camera_id),
-                )
+                if active_user:
+                    await _record_anpr_departure(
+                        hass, root, entry_id=str(camera.get("entry_id") or ""),
+                        user_id=user_id, user_name=user_name,
+                        camera_name=str(camera.get("display_name") or camera_id),
+                    )
                 result = {"ok": True, "entry_id": camera.get("entry_id")}
+            elif not authorized:
+                seen[digest] = time.time()
+                root["anpr_seen_events"] = seen
+                return web.json_response({"ok": True, "matched": True, "direction": direction, "access_granted": False})
             else:
                 result = await async_open_gate(
                     hass, root, entry_id=camera.get("entry_id"),
@@ -8702,8 +8735,47 @@ class AkuvoxHikvisionANPR(HomeAssistantView):
         root["anpr_seen_events"] = seen
         return web.json_response({
             "ok": True, "matched": True, "direction": direction,
+            "access_granted": authorized,
             "entry_id": result.get("entry_id"),
         })
+
+
+class AkuvoxANPRHistoryVehicles(HomeAssistantView):
+    """Admin-only registration search over persisted ANPR detections."""
+
+    url = "/api/akuvox_ac/anpr-history/vehicles"
+    name = "api:akuvox_ac:anpr_history_vehicles"
+    requires_auth = False
+
+    async def get(self, request: web.Request):
+        hass: HomeAssistant = request.app["hass"]
+        if not _request_can_manage_dashboard_access(request, hass):
+            return _dashboard_access_denied_response()
+        root = hass.data.get(DOMAIN, {}) or {}
+        store = root.get("anpr_history_store")
+        query = str(request.query.get("q", ""))[:24]
+        return web.json_response({"vehicles": build_vehicle_summary(store.events() if store else [], query)})
+
+
+class AkuvoxANPRHistoryEvents(HomeAssistantView):
+    """Admin-only complete event history for one normalized registration."""
+
+    url = "/api/akuvox_ac/anpr-history/events"
+    name = "api:akuvox_ac:anpr_history_events"
+    requires_auth = False
+
+    async def get(self, request: web.Request):
+        hass: HomeAssistant = request.app["hass"]
+        if not _request_can_manage_dashboard_access(request, hass):
+            return _dashboard_access_denied_response()
+        plate = normalize_license_plate(str(request.query.get("plate", "")))
+        if not 2 <= len(plate) <= 12:
+            return web.json_response({"error": "A valid registration is required"}, status=400)
+        root = hass.data.get(DOMAIN, {}) or {}
+        store = root.get("anpr_history_store")
+        events = [event for event in store.events() if normalize_license_plate(event.get("plate")) == plate] if store else []
+        events.sort(key=lambda event: str(event.get("timestamp") or ""), reverse=True)
+        return web.json_response({"plate": plate, "events": events})
 
 
 # ========================= REGISTER =========================
@@ -8730,3 +8802,5 @@ def register_ui(hass: HomeAssistant) -> None:
     hass.http.register_view(AkuvoxGuestSession())
     hass.http.register_view(AkuvoxGuestAction())
     hass.http.register_view(AkuvoxHikvisionANPR())
+    hass.http.register_view(AkuvoxANPRHistoryVehicles())
+    hass.http.register_view(AkuvoxANPRHistoryEvents())

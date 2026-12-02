@@ -255,12 +255,14 @@ def parse_hikvision_notification(body: bytes) -> Optional[Dict[str, str]]:
         (value.strip().lower() for value in entrance_directions if value.strip().lower() in {"enter", "leave"}),
         "",
     )
+    event_times = values.get("datetime", []) + values.get("eventtime", []) + values.get("event_time", [])
     return {
         "event_type": "anpr",
         "event_state": (states[0].lower() if states else "active"),
         "license_plate": plate,
         "plate_face": plate_face,
         "entrance_direction": entrance_direction,
+        "timestamp": next((value[:64] for value in event_times if value.strip()), ""),
     }
 
 

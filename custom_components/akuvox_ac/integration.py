@@ -65,6 +65,7 @@ from .const import (
     ADMIN_DASHBOARD_TITLE,
     ADMIN_DASHBOARD_URL_PATH,
 )
+from .anpr_history import normalize_anpr_event
 
 from .relay import (
     normalize_roles as normalize_relay_roles,
@@ -2506,6 +2507,42 @@ class AkuvoxAccessHistoryStore(Store):
             if isinstance(event, Mapping)
         ]
         await self.async_save()
+
+
+class AkuvoxANPRHistoryStore(Store):
+    """Persistent metadata-only log of every valid ANPR plate detection."""
+
+    def __init__(self, hass: HomeAssistant):
+        super().__init__(hass, 1, f"{DOMAIN}_anpr_history.json")
+        self.data: Dict[str, Any] = {"events": []}
+
+    async def async_load(self):
+        existing = await super().async_load()
+        if isinstance(existing, dict) and isinstance(existing.get("events"), list):
+            self.data = {"events": [dict(event) for event in existing["events"] if isinstance(event, dict)]}
+
+    def events(self) -> List[Dict[str, Any]]:
+        return [dict(event) for event in self.data.get("events", []) if isinstance(event, dict)]
+
+    async def async_add_event(self, event: Mapping[str, Any], event_id: str):
+        """Append a minimized event, suppressing same-body retries for 30 seconds."""
+        now = dt_util.now()
+        now_iso = now.isoformat()
+        for existing in reversed(self.data["events"]):
+            if existing.get("event_id") != event_id:
+                continue
+            try:
+                if (now - dt_util.parse_datetime(existing.get("timestamp"))).total_seconds() < 30:
+                    return False
+            except (TypeError, ValueError):
+                pass
+            break
+        normalized = normalize_anpr_event({**dict(event), "timestamp": event.get("timestamp") or now_iso}, event_id=event_id)
+        if not normalized["plate"]:
+            return False
+        self.data["events"].append(normalized)
+        await super().async_save(self.data)
+        return True
 
 
 class AkuvoxGroupsStore(Store):
@@ -7756,6 +7793,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
         access_history_store = AkuvoxAccessHistoryStore(hass)
         await access_history_store.async_load()
         root["access_history_store"] = access_history_store
+
+    if "anpr_history_store" not in root:
+        anpr_history_store = AkuvoxANPRHistoryStore(hass)
+        await anpr_history_store.async_load()
+        root["anpr_history_store"] = anpr_history_store
 
     history = root.get("access_history")
     access_history_store = root.get("access_history_store")
