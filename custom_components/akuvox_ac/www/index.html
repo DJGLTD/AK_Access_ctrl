@@ -198,6 +198,7 @@
     .pin-toggle.revealed{color:#55a8ff;letter-spacing:.08em}
     .footer-note{opacity:.52;font-size:.74rem;text-align:center;padding:2px 0 0}
     .card.pulse-highlight{border-color:rgba(22,134,255,.62);box-shadow:0 0 0 .15rem rgba(22,134,255,.2)}
+    .guest-control-panel{border-top:1px solid #22364d;padding:12px 16px 16px}.guest-control-buttons{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
     .visually-held{position:absolute!important;width:1px!important;height:1px!important;overflow:hidden!important;clip:rect(0,0,0,0)!important}
     body.restricted-dashboard .top-actions,
     body.restricted-dashboard .summary-grid,
@@ -1474,6 +1475,36 @@ function renderDevices(devs){
       openInApp('device-edit', entryId ? { id: entryId } : {});
     });
   });
+}
+
+function renderGuestControls(actions){
+  const panel = document.getElementById('dashboardGuestControls');
+  const buttons = document.getElementById('dashboardGuestControlButtons');
+  const status = document.getElementById('dashboardGuestControlStatus');
+  if (!panel || !buttons) return;
+  const controls = Array.isArray(actions) ? actions : [];
+  panel.hidden = controls.length === 0;
+  buttons.replaceChildren();
+  for (const control of controls){
+    if (!control || typeof control.id !== 'string' || typeof control.label !== 'string') continue;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn btn-sm btn-outline-info';
+    button.textContent = control.label;
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      if (status) status.textContent = 'Sending request…';
+      try {
+        await apiPost(actionUrl, {action:'dashboard_guest_action', payload:{action_id:control.id}});
+        if (status) status.textContent = 'Action completed and recorded.';
+      } catch (error) {
+        if (status) status.textContent = error.message || 'Action failed.';
+      } finally {
+        button.disabled = false;
+      }
+    });
+    buttons.append(button);
+  }
 }
 
 /* ===== Events ===== */
@@ -3052,6 +3083,7 @@ async function refresh(){
     eventFeedUserMatchIndex = buildUserMatchIndex(devs, lookupUsers);
     populateEventUserFilter(access, registryUsers);
     renderDevices(devs);
+    renderGuestControls(state.guest_controls);
     renderEvents(devs, accessEvents);
     renderSystemAlerts({ ...state, devices: devs });
     if (cachedEvents.length > 0) {
@@ -3738,6 +3770,11 @@ function startNextSyncCountdown(iso, fallbackTime){
           <ul id="eventList" class="event-list">
             <li class="event-item"><span class="event-title">Loading…</span></li>
           </ul>
+          <div id="dashboardGuestControls" class="guest-control-panel" hidden>
+            <div class="muted small">Configured controls</div>
+            <div id="dashboardGuestControlButtons" class="guest-control-buttons"></div>
+            <div id="dashboardGuestControlStatus" class="muted small mt-2" role="status"></div>
+          </div>
         </div>
       </article>
 
