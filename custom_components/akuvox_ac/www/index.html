@@ -67,7 +67,9 @@
     .btn-outline-danger{color:#ff747b;border-color:#8e3038}
     .hacs-update-copy{display:inline-flex;flex-direction:column;align-items:flex-start;line-height:1.05}
     .hacs-update-copy small{font-size:.66rem;font-weight:600;letter-spacing:0;color:#b8d8ff;margin-top:2px}
-    #btnSystemUpdate.hacs-restart-pending{display:inline-flex;align-items:center;gap:.45rem;text-align:left}
+    #btnSystemUpdate.hacs-restart-pending{display:inline-flex;align-items:center;gap:.45rem;text-align:left;max-width:190px;white-space:normal;font-size:.72rem;line-height:1.15}
+    #btnSystemUpdate.hacs-restart-pending .hacs-update-copy{min-width:0;overflow-wrap:anywhere}
+    #btnSystemUpdate.hacs-restart-pending .hacs-update-copy small{font-size:.58rem;line-height:1.1}
     .summary-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;max-width:1380px}
     .summary-card{
       min-height:94px;padding:16px 18px;border:1px solid var(--border);border-radius:9px;
