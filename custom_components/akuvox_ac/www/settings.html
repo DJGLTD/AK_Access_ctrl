@@ -85,14 +85,37 @@
       overflow-y: auto;
       padding:0.25rem 0;
     }
-    .settings-grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:1rem;margin-top:1rem;align-items:start;}
-    .settings-grid > .card{margin:0!important;min-width:0;}
-    .settings-overview{grid-column:span 12;}
-    .settings-compact{grid-column:span 3;}
-    .settings-half{grid-column:span 6;}
-    @media (max-width: 1200px){.settings-compact{grid-column:span 6;}}
-    @media (max-width: 900px){.settings-grid{grid-template-columns:minmax(0,1fr);}.settings-grid > .card{grid-column:1;}}
+    .settings-nav{position:sticky;top:0;z-index:5;display:flex;gap:.5rem;overflow-x:auto;padding:.65rem;margin:1rem 0 1.5rem;border:1px solid rgba(27,41,66,.9);border-radius:.85rem;background:rgba(8,17,31,.94);backdrop-filter:blur(12px);}
+    .settings-nav a{display:inline-flex;align-items:center;gap:.45rem;min-height:40px;padding:.45rem .8rem;border-radius:.6rem;color:#b9c9dc;text-decoration:none;white-space:nowrap;font-size:.88rem;transition:background-color .16s ease,color .16s ease;}
+    .settings-nav a:hover,.settings-nav a:focus-visible{color:#fff;background:#152942;outline:2px solid #278bff;outline-offset:1px;}
+    .settings-section{scroll-margin-top:5.25rem;margin:0 0 2rem;}
+    .settings-section-heading{display:flex;align-items:baseline;justify-content:space-between;gap:1rem;flex-wrap:wrap;border-bottom:1px solid var(--border);padding:0 0 .65rem;margin-bottom:.9rem;}
+    .settings-section-heading h3{font-size:1.08rem;font-weight:700;margin:0;text-wrap:balance;}
+    .settings-section-heading p{color:var(--muted);font-size:.84rem;margin:0;text-wrap:pretty;}
+    .settings-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem;align-items:stretch;}
+    .settings-grid > .card{margin:0!important;min-width:0;border-radius:.8rem;overflow:hidden;}
+    .settings-grid > .card .card-header{padding:.85rem 1rem;font-weight:650;}
+    .settings-grid > .card .card-body{padding:1rem;}
+    .settings-overview{grid-column:1 / -1;}
+    .settings-compact,.settings-half{grid-column:span 1;}
+    #systemSettings .settings-grid > .card:last-child{grid-column:1 / -1;}
+    #settingsBackRow{margin-bottom:.2rem;}
+    #settingsBackRow h2{font-size:1.45rem;font-weight:720;letter-spacing:-.025em;}
+    #settingsBackRow .btn{min-height:40px;}
+    .settings-grid .form-control,.settings-grid .form-select{min-height:40px;}
+    .settings-grid .form-control,.settings-grid .form-select{background-color:#0a1728;border-color:#2b4260;color:var(--text);color-scheme:dark;}
+    .settings-grid .form-control:focus,.settings-grid .form-select:focus{background-color:#0d1d31;border-color:#1686ff;color:#fff;box-shadow:0 0 0 .18rem rgba(22,134,255,.16);}
+    .settings-grid .form-control::placeholder{color:#899db4;}
+    .settings-grid .form-select option{background:#0d1729;color:var(--text);}
+    .settings-grid .form-check{min-height:30px;}
+    .settings-grid .form-check-input{cursor:pointer;}
+    .settings-grid .form-check-label{line-height:1.45;}
+    @media (max-width: 900px){.settings-grid{grid-template-columns:minmax(0,1fr);}.settings-grid > .card{grid-column:1 / -1!important;}}
     @media (max-width: 576px){
+      .settings-nav{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));overflow:visible;margin:.75rem 0 1.25rem;padding:.4rem;}
+      .settings-nav a{white-space:normal;min-height:44px;}
+      .settings-section-heading{display:block;}
+      .settings-section-heading p{margin-top:.25rem;}
       .schedule-window-header{ flex-direction:column; align-items:flex-start; }
       .schedule-window-header .btn{ width:100%; }
     }
@@ -3133,35 +3156,22 @@ document.addEventListener('DOMContentLoaded', async () => {
 </script>
 
 <div class="container py-3">
-  <div class="d-flex align-items-center gap-2">
+  <div class="d-flex align-items-center gap-2" id="settingsBackRow">
     <a class="btn btn-outline-light" id="btnBack" href="/akuvox-ac/index"><i class="bi bi-arrow-left"></i> Back</a>
     <h2 class="m-0">Global Settings</h2>
     <span id="busy" class="spinner-border spinner-border-sm" role="status" aria-hidden="true" style="display:none;"></span>
   </div>
 
-  <div class="settings-grid">
-  <div class="card settings-overview">
-    <div class="card-body d-flex flex-wrap justify-content-between align-items-center gap-2">
-      <div>
-        <div class="fw-semibold text-white">Device diagnostics</div>
-        <div class="muted small">View troubleshooting logs or inspect the diagnostics dashboard for the last HTTP requests sent to each Akuvox device.</div>
-        <div id="supportBundleStatus" class="small mt-2 muted"></div>
-      </div>
-      <div class="d-flex flex-wrap gap-2">
-        <button class="btn btn-outline-light" id="downloadSupportBundleBtn" type="button"><i class="bi bi-file-earmark-text me-1"></i>View logs</button>
-        <a class="btn btn-outline-info" id="openDiagnosticsBtn" href="/akuvox-ac/diagnostics"><i class="bi bi-activity me-1"></i>Open diagnostics</a>
-      </div>
-      <div class="w-100" id="supportLogPanel" hidden>
-        <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mt-3">
-          <div class="fw-semibold text-white">Support logs</div>
-          <button class="btn btn-sm btn-outline-info" id="copySupportLogBtn" type="button"><i class="bi bi-clipboard me-1"></i>Copy to clipboard</button>
-        </div>
-        <textarea class="form-control support-log-text mt-2" id="supportLogText" readonly spellcheck="false"></textarea>
-      </div>
-    </div>
-  </div>
-
-  <div class="card settings-overview" id="guestAccessCard">
+  <nav class="settings-nav" aria-label="Settings sections">
+    <a href="#accessSettings"><i class="bi bi-shield-lock"></i> Access & devices</a>
+    <a href="#systemSettings"><i class="bi bi-sliders"></i> System</a>
+    <a href="#userSettings"><i class="bi bi-people"></i> Users & alerts</a>
+    <a href="#diagnosticsSettings"><i class="bi bi-activity"></i> Diagnostics</a>
+  </nav>
+  <section class="settings-section" id="accessSettings">
+    <header class="settings-section-heading"><h3>Access & devices</h3><p>Configure third-party access, cameras, device groups and user schedules.</p></header>
+    <div class="settings-grid">
+      <div class="card settings-overview" id="guestAccessCard">
     <div class="card-header">Third-party Guest Controls and Hikvision ANPR</div>
     <div class="card-body">
       <p class="muted">Create a revocable link for one Akuvox user and grant only selected actions. Guest links require HTTPS. Configure each action to a specific Akuvox relay or a Home Assistant service and entity.</p>
@@ -3177,14 +3187,14 @@ document.addEventListener('DOMContentLoaded', async () => {
           <input class="form-control mt-3" id="guestLinkOutput" readonly aria-label="New guest link">
         </div>
         <div class="col-12 col-xl-7">
-          <label class="form-label" for="guestConfigAction">Action configuration</label>
+          <div class="small fw-semibold text-white mb-2">Configure an action</div>
           <div class="row g-2">
-            <div class="col-12 col-md-4"><select class="form-select" id="guestConfigAction"></select></div>
-            <div class="col-12 col-md-4"><select class="form-select" id="guestConfigMode"><option value="service">Home Assistant service</option><option value="akuvox">Akuvox relay</option></select></div>
-            <div class="col-12 col-md-4"><select class="form-select" id="guestConfigEntry"></select></div>
-            <div class="col-12 col-md-5"><select class="form-select" id="guestConfigService"><option>switch.turn_on</option><option>switch.turn_off</option><option>light.turn_on</option><option>light.turn_off</option><option>cover.open_cover</option><option>cover.close_cover</option><option>automation.trigger</option><option>script.turn_on</option></select></div>
-            <div class="col-12 col-md-5"><input class="form-control" id="guestConfigEntity" placeholder="e.g. switch.gate_hold"></div>
-            <div class="col-12 col-md-2"><select class="form-select" id="guestConfigRelay"><option value="1">Relay 1</option><option value="2">Relay 2</option></select></div>
+            <div class="col-12 col-md-4"><label class="form-label" for="guestConfigAction">Action</label><select class="form-select" id="guestConfigAction"></select></div>
+            <div class="col-12 col-md-4"><label class="form-label" for="guestConfigMode">Control type</label><select class="form-select" id="guestConfigMode"><option value="service">Home Assistant service</option><option value="akuvox">Akuvox relay</option></select></div>
+            <div class="col-12 col-md-4"><label class="form-label" for="guestConfigEntry">Akuvox device</label><select class="form-select" id="guestConfigEntry"></select></div>
+            <div class="col-12 col-md-5"><label class="form-label" for="guestConfigService">Service</label><select class="form-select" id="guestConfigService"><option>switch.turn_on</option><option>switch.turn_off</option><option>light.turn_on</option><option>light.turn_off</option><option>cover.open_cover</option><option>cover.close_cover</option><option>automation.trigger</option><option>script.turn_on</option></select></div>
+            <div class="col-12 col-md-5"><label class="form-label" for="guestConfigEntity">Entity</label><input class="form-control" id="guestConfigEntity" placeholder="e.g. switch.gate_hold"></div>
+            <div class="col-12 col-md-2"><label class="form-label" for="guestConfigRelay">Relay</label><select class="form-select" id="guestConfigRelay"><option value="1">Relay 1</option><option value="2">Relay 2</option></select></div>
           </div>
           <button class="btn btn-outline-info mt-2" id="guestSaveActionBtn" type="button">Save action configuration</button>
           <div id="guestConfigStatus" class="small mt-2 muted" role="status"></div>
@@ -3218,36 +3228,90 @@ document.addEventListener('DOMContentLoaded', async () => {
       </div>
     </div>
   </div>
-
-  <div class="card settings-compact">
+      <div class="card settings-half">
+    <div class="card-header">Device Access Groups</div>
+    <div class="card-body">
+      <p class="muted">Pick which user groups can sync to each device. Users must share at least one selected group to gain access on that device.</p>
+      <div id="deviceAccessContainer"></div>
+    </div>
+  </div>
+      <div class="card settings-half schedule-card" id="access-schedules">
+    <div class="card-header d-flex flex-column flex-lg-row justify-content-between align-items-lg-center gap-2">
+      <div>
+        <div class="fw-semibold text-white">Access Schedules</div>
+        <div class="muted small">Create custom access windows that you can assign to users. Built-in schedules remain available for quick selection.</div>
+      </div>
+      <div class="d-flex flex-wrap gap-2 align-items-center">
+        <label class="form-label m-0 small text-uppercase muted" for="scheduleSelect">Schedule</label>
+        <select id="scheduleSelect" class="form-select form-select-sm" style="min-width:220px;"></select>
+        <button class="btn btn-sm btn-outline-light" id="scheduleCreateBtn"><i class="bi bi-plus-lg me-1"></i>New</button>
+      </div>
+    </div>
+    <div class="card-body">
+      <div class="mb-3">
+        <label class="form-label" for="scheduleNameInput">Schedule name</label>
+        <input id="scheduleNameInput" class="form-control" placeholder="e.g. Weekdays 09:00-17:00" />
+        <div id="scheduleHelper" class="form-text muted mt-1"></div>
+      </div>
+      <div class="schedule-window mt-3" id="scheduleEditor">
+        <div class="row g-2 align-items-end">
+          <div class="col-12 col-md-4 col-lg-3">
+            <label class="form-label small text-uppercase muted" for="scheduleStartInput">Start time</label>
+            <input id="scheduleStartInput" class="form-control form-control-sm schedule-time-input" placeholder="HH:MM" />
+          </div>
+          <div class="col-12 col-md-4 col-lg-3">
+            <label class="form-label small text-uppercase muted" for="scheduleEndInput">End time</label>
+            <input id="scheduleEndInput" class="form-control form-control-sm schedule-time-input" placeholder="HH:MM" />
+          </div>
+        </div>
+        <div class="mt-3">
+          <div class="muted small mb-1">Applies on days</div>
+          <div class="schedule-window-days" id="scheduleDayButtons"></div>
+        </div>
+      </div>
+      <div class="form-text muted mt-2">Exit-only devices automatically receive all-day access on the selected days.</div>
+      <div class="d-flex flex-wrap gap-2 mt-3">
+        <button class="btn btn-success" id="scheduleSaveBtn"><i class="bi bi-check2 me-1"></i>Save schedule</button>
+        <button class="btn btn-outline-danger" id="scheduleDeleteBtn"><i class="bi bi-trash3 me-1"></i>Delete</button>
+      </div>
+      <div id="scheduleStatus" class="visually-hidden small mt-2"></div>
+    </div>
+  </div>
+    </div>
+  </section>
+  <section class="settings-section" id="systemSettings">
+    <header class="settings-section-heading"><h3>System</h3><p>Adjust sync, event retention, health checks and automatic updates.</p></header>
+    <div class="settings-grid">
+      <div class="card settings-compact">
     <div class="card-header">Automatic Change Sync Delay</div>
     <div class="card-body">
       <p class="muted">Set how long to wait before automatically syncing user updates to every participating device. Lower values push changes out sooner, while higher values batch multiple edits together. Choose between 5 and 60 minutes.</p>
       <div class="saved-input-wrap">
+        <label class="form-label" for="autoSyncDelayInput">Minutes</label>
         <input id="autoSyncDelayInput" class="form-control" type="number" min="5" max="60" step="1" />
         <div id="autoSyncSavedOverlay" class="saved-overlay">Saved</div>
       </div>
       <div id="autoSyncStatus" class="visually-hidden small mt-2"></div>
     </div>
   </div>
-
-  <div class="card settings-compact">
+      <div class="card settings-compact">
     <div class="card-header">Health Check Interval</div>
     <div class="card-body">
       <p class="muted">Control how often the integration pings each device to confirm it is online. Shorter intervals detect offline devices faster but increase network traffic. Choose between 10 and 300 seconds.</p>
       <div class="saved-input-wrap">
+        <label class="form-label" for="healthIntervalInput">Seconds</label>
         <input id="healthIntervalInput" class="form-control" type="number" min="10" max="300" step="1" />
         <div id="healthSavedOverlay" class="saved-overlay">Saved</div>
       </div>
       <div id="healthStatus" class="visually-hidden small mt-2"></div>
     </div>
   </div>
-
-  <div class="card settings-compact">
+      <div class="card settings-compact">
     <div class="card-header">Event History Limit</div>
     <div class="card-body">
       <p class="muted">Choose how many access events the dashboard keeps at once. Newer events appear first, and older entries are removed once the limit is reached.</p>
       <div class="saved-input-wrap">
+        <label class="form-label" for="accessEventLimitInput">Maximum events</label>
         <input id="accessEventLimitInput" class="form-control" type="number" min="5" max="200" step="1" />
         <div id="eventLimitSavedOverlay" class="saved-overlay">Saved</div>
       </div>
@@ -3256,6 +3320,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         <label class="form-label" for="accessEventRetentionInput">Store events for</label>
         <p class="muted">Choose how many days access events remain available after Home Assistant restarts.</p>
         <div class="saved-input-wrap">
+          <label class="form-label" for="accessEventRetentionInput">Days</label>
           <input id="accessEventRetentionInput" class="form-control" type="number" min="1" max="365" step="1" />
           <div id="eventRetentionSavedOverlay" class="saved-overlay">Saved</div>
         </div>
@@ -3263,8 +3328,23 @@ document.addEventListener('DOMContentLoaded', async () => {
       </div>
     </div>
   </div>
-
-  <div class="card settings-half">
+      <div class="card settings-compact">
+    <div class="card-header">Integrity Check Interval</div>
+    <div class="card-body">
+      <p class="muted">Integrity checks automatically compare each device's data with the server so everything stays accurate and up to date. Choose how often to run them (minimum 5 minutes, maximum 24 hours).</p>
+      <div class="saved-input-wrap">
+        <label class="form-label" for="integrityInput">Interval (HH:MM)</label>
+        <input id="integrityInput" class="form-control" placeholder="HH:MM" />
+        <div id="integritySavedOverlay" class="saved-overlay">Saved</div>
+      </div>
+      <div class="form-check form-switch mt-3">
+        <input class="form-check-input" type="checkbox" id="faceIntegrityToggle">
+        <label class="form-check-label" for="faceIntegrityToggle">Enable face integrity checks</label>
+      </div>
+      <div id="integrityStatus" class="visually-hidden small mt-2"></div>
+    </div>
+  </div>
+      <div class="card settings-half">
     <div class="card-header">HACS Auto Update</div>
     <div class="card-body">
       <p class="muted">Check the HACS update entity for this integration at a specific time each day. You can let it install available updates automatically and restart Home Assistant afterwards.</p>
@@ -3314,24 +3394,12 @@ document.addEventListener('DOMContentLoaded', async () => {
       <div id="hacsAutoUpdateMeta" class="muted small mt-2"></div>
     </div>
   </div>
-
-  <div class="card settings-compact">
-    <div class="card-header">Integrity Check Interval</div>
-    <div class="card-body">
-      <p class="muted">Integrity checks automatically compare each device's data with the server so everything stays accurate and up to date. Choose how often to run them (minimum 5 minutes, maximum 24 hours).</p>
-      <div class="saved-input-wrap">
-        <input id="integrityInput" class="form-control" placeholder="HH:MM" />
-        <div id="integritySavedOverlay" class="saved-overlay">Saved</div>
-      </div>
-      <div class="form-check form-switch mt-3">
-        <input class="form-check-input" type="checkbox" id="faceIntegrityToggle">
-        <label class="form-check-label" for="faceIntegrityToggle">Enable face integrity checks</label>
-      </div>
-      <div id="integrityStatus" class="visually-hidden small mt-2"></div>
     </div>
-  </div>
-
-  <div class="card settings-half">
+  </section>
+  <section class="settings-section" id="userSettings">
+    <header class="settings-section-heading"><h3>Users & alerts</h3><p>Choose which credentials appear on user forms and where alerts are sent.</p></header>
+    <div class="settings-grid">
+      <div class="card settings-half">
     <div class="card-header">User Credential Prompts</div>
     <div class="card-body">
       <p class="muted">Choose which credential types appear when adding or editing users. Disabled options are hidden from the user forms.</p>
@@ -3360,61 +3428,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       <div id="credentialStatus" class="visually-hidden small mt-2"></div>
     </div>
   </div>
-
-  <div class="card settings-half">
-    <div class="card-header">Device Access Groups</div>
-    <div class="card-body">
-      <p class="muted">Pick which user groups can sync to each device. Users must share at least one selected group to gain access on that device.</p>
-      <div id="deviceAccessContainer"></div>
-    </div>
-  </div>
-
-  <div class="card settings-half schedule-card" id="access-schedules">
-    <div class="card-header d-flex flex-column flex-lg-row justify-content-between align-items-lg-center gap-2">
-      <div>
-        <div class="fw-semibold text-white">Access Schedules</div>
-        <div class="muted small">Create custom access windows that you can assign to users. Built-in schedules remain available for quick selection.</div>
-      </div>
-      <div class="d-flex flex-wrap gap-2 align-items-center">
-        <label class="form-label m-0 small text-uppercase muted" for="scheduleSelect">Schedule</label>
-        <select id="scheduleSelect" class="form-select form-select-sm" style="min-width:220px;"></select>
-        <button class="btn btn-sm btn-outline-light" id="scheduleCreateBtn"><i class="bi bi-plus-lg me-1"></i>New</button>
-      </div>
-    </div>
-    <div class="card-body">
-      <div class="mb-3">
-        <label class="form-label" for="scheduleNameInput">Schedule name</label>
-        <input id="scheduleNameInput" class="form-control" placeholder="e.g. Weekdays 09:00-17:00" />
-        <div id="scheduleHelper" class="form-text muted mt-1"></div>
-      </div>
-      <div class="schedule-window mt-3" id="scheduleEditor">
-        <div class="row g-2 align-items-end">
-          <div class="col-12 col-md-4 col-lg-3">
-            <label class="form-label small text-uppercase muted" for="scheduleStartInput">Start time</label>
-            <input id="scheduleStartInput" class="form-control form-control-sm schedule-time-input" placeholder="HH:MM" />
-          </div>
-          <div class="col-12 col-md-4 col-lg-3">
-            <label class="form-label small text-uppercase muted" for="scheduleEndInput">End time</label>
-            <input id="scheduleEndInput" class="form-control form-control-sm schedule-time-input" placeholder="HH:MM" />
-          </div>
-        </div>
-        <div class="mt-3">
-          <div class="muted small mb-1">Applies on days</div>
-          <div class="schedule-window-days" id="scheduleDayButtons"></div>
-        </div>
-      </div>
-      <div class="form-text muted mt-2">Exit-only devices automatically receive all-day access on the selected days.</div>
-      <div class="d-flex flex-wrap gap-2 mt-3">
-        <button class="btn btn-success" id="scheduleSaveBtn"><i class="bi bi-check2 me-1"></i>Save schedule</button>
-        <button class="btn btn-outline-danger" id="scheduleDeleteBtn"><i class="bi bi-trash3 me-1"></i>Delete</button>
-      </div>
-      <div id="scheduleStatus" class="visually-hidden small mt-2"></div>
-    </div>
-  </div>
-
-  <div class="card settings-half">
+      <div class="card settings-half">
     <div class="card-header d-flex justify-content-between align-items-center">
       <span>Alert Targets</span>
+      <label class="visually-hidden" for="addTargetSelect">Add alert target</label>
       <select id="addTargetSelect" class="form-select form-select-sm" style="width:auto;"></select>
     </div>
     <div class="card-body">
@@ -3423,7 +3440,33 @@ document.addEventListener('DOMContentLoaded', async () => {
       <div id="alertsStatus" class="visually-hidden mt-3"></div>
     </div>
   </div>
+    </div>
+  </section>
+  <section class="settings-section" id="diagnosticsSettings">
+    <header class="settings-section-heading"><h3>Diagnostics</h3><p>View support logs or inspect recent device requests.</p></header>
+    <div class="settings-grid">
+      <div class="card settings-half">
+    <div class="card-body d-flex flex-wrap justify-content-between align-items-center gap-2">
+      <div>
+        <div class="fw-semibold text-white">Device diagnostics</div>
+        <div class="muted small">View troubleshooting logs or inspect the diagnostics dashboard for the last HTTP requests sent to each Akuvox device.</div>
+        <div id="supportBundleStatus" class="small mt-2 muted"></div>
+      </div>
+      <div class="d-flex flex-wrap gap-2">
+        <button class="btn btn-outline-light" id="downloadSupportBundleBtn" type="button"><i class="bi bi-file-earmark-text me-1"></i>View logs</button>
+        <a class="btn btn-outline-info" id="openDiagnosticsBtn" href="/akuvox-ac/diagnostics"><i class="bi bi-activity me-1"></i>Open diagnostics</a>
+      </div>
+      <div class="w-100" id="supportLogPanel" hidden>
+        <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mt-3">
+          <div class="fw-semibold text-white">Support logs</div>
+          <button class="btn btn-sm btn-outline-info" id="copySupportLogBtn" type="button"><i class="bi bi-clipboard me-1"></i>Copy to clipboard</button>
+        </div>
+        <textarea class="form-control support-log-text mt-2" id="supportLogText" readonly spellcheck="false" aria-label="Support logs"></textarea>
+      </div>
+    </div>
   </div>
+    </div>
+  </section>
 </div>
 </body>
 </html>
