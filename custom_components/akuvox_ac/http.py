@@ -4123,6 +4123,48 @@ class AkuvoxDashboardView(HomeAssistantView):
         return web.FileResponse(asset, headers={"X-AK-AC-Variant": variant})
 
 
+def _redact_restricted_dashboard_response(response: Dict[str, Any]) -> None:
+    """Fail closed if state assembly fails for a restricted dashboard user."""
+    for key in ("registry_users", "home_assistant_users", "devices", "access_events"):
+        response[key] = []
+    for key in ("schedules", "schedule_ids"):
+        response[key] = {}
+    for key in ("groups", "all_groups"):
+        response[key] = []
+    response["capabilities"] = {"alarm_relay": False}
+    event_access = response.get("event_access")
+    if isinstance(event_access, dict):
+        event_access.update(
+            {
+                "can_manage": False,
+                "viewer_user_id": "",
+                "default_user_id": "",
+                "visible_user_ids": [],
+                "users": [],
+            }
+        )
+    kpis = response.get("kpis")
+    if isinstance(kpis, dict):
+        for key in ("users", "devices", "pending"):
+            kpis[key] = 0
+        for key in (
+            "events_last_sync",
+            "next_sync_eta",
+            "next_health_check_eta",
+            "auto_sync_time",
+        ):
+            kpis[key] = None
+        kpis["next_sync"] = "—"
+    response["dashboard_access"] = {"can_manage": False, "self_service": True}
+    response["impersonation"] = {
+        "can_manage": False,
+        "active": False,
+        "user_id": "",
+        "user_name": "",
+        "is_admin": False,
+    }
+
+
 class AkuvoxUIView(HomeAssistantView):
     url = "/api/akuvox_ac/ui/state"
     name = "api:akuvox_ac:ui_state"
@@ -4194,6 +4236,9 @@ class AkuvoxUIView(HomeAssistantView):
         }
 
         kpis: Dict[str, Any] = response["kpis"]
+        restricted_view = bool(self_service) or (
+            has_dashboard_access and not _request_is_admin(hass, request)
+        )
 
         try:
             updater = root.get("hacs_auto_updater")
@@ -4256,7 +4301,7 @@ class AkuvoxUIView(HomeAssistantView):
                 has_dashboard_access=has_dashboard_access,
                 impersonation=impersonation,
             )
-            restricted_view = bool(self_service) or (
+            restricted_view = restricted_view or bool(self_service) or (
                 has_dashboard_access
                 and (
                     not _request_is_admin(hass, request)
@@ -4587,6 +4632,14 @@ class AkuvoxUIView(HomeAssistantView):
 
         except Exception as err:
             _LOGGER.debug("Failed to build Akuvox state payload: %s", err)
+            impersonation = response.get("impersonation") or {}
+            restricted_view = restricted_view or (
+                has_dashboard_access
+                and bool(impersonation.get("active"))
+                and not bool(impersonation.get("is_admin"))
+            )
+            if restricted_view:
+                _redact_restricted_dashboard_response(response)
 
         return web.json_response(response)
 
