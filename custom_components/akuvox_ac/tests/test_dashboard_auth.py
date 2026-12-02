@@ -119,6 +119,59 @@ def test_dashboard_injects_signing_helper_without_initial_signed_paths():
     assert "localStorage.setItem('akuvox_signed_paths'" not in rendered
 
 
+def test_dashboard_fetch_uses_admin_session_for_guest_and_anpr_admin_apis():
+    rendered = http_module._inject_signed_paths(
+        "<html><head></head><body>Settings</body></html>", {}
+    )
+
+    assert "pathname === '/api/akuvox_ac/guest-admin'" in rendered
+    assert "pathname.indexOf('/api/akuvox_ac/anpr-history/') === 0" in rendered
+
+
+def test_guest_admin_api_accepts_the_admin_dashboard_session_header():
+    settings = SimpleNamespace(
+        data={"guest_users": {}, "guest_actions": {}, "anpr_cameras": {}},
+        async_save=lambda: asyncio.sleep(0),
+    )
+    users = _UsersStore({"HA001": {"name": "Steve"}})
+    users.get = lambda user_id, default=None: users.users.get(user_id, default)
+    token = "admin-dashboard-token"
+    session = {
+        "token": token,
+        "expires_at": http_module.time.time() + 60,
+        "user_id": "ha-admin",
+        "user_name": "Admin",
+        "is_admin": True,
+        "dashboard_access": True,
+    }
+    hass = SimpleNamespace(data={DOMAIN: {
+        "settings_store": settings,
+        "users_store": users,
+        "dashboard_sessions": {token: session},
+    }})
+
+    class Request:
+        app = {"hass": hass}
+        headers = {http_module.DASHBOARD_SESSION_HEADER: token}
+        scheme = "https"
+        host = "ha.local"
+
+        async def json(self):
+            return {"operation": "create_link", "user_id": "HA001", "actions": ["gate_open"]}
+
+    response = asyncio.run(http_module.AkuvoxGuestAdmin().post(Request()))
+
+    assert response["args"][0]["ok"] is True
+    assert settings.data["guest_users"]["HA001"]["enabled"] is True
+
+
+def test_guest_user_selection_is_preserved_when_grants_are_rerendered():
+    settings_html = (Path(__file__).parents[1] / "www" / "settings.html").read_text(encoding="utf-8")
+
+    assert "const selectedUserId = userSelect.value;" in settings_html
+    assert "userSelect.value = selectedUserId;" in settings_html
+
+
 def test_dashboard_post_views_use_dashboard_session_token_instead_of_signed_post():
     assert http_module.AkuvoxUISession.requires_auth is True
     assert http_module.AkuvoxUIView.requires_auth is False
