@@ -1895,9 +1895,11 @@ function renderGuestAccess(){
   const anprSelect = document.getElementById('anprEntrySelect');
   const actionSelect = document.getElementById('guestConfigAction');
   if (!userSelect || !entrySelect || !anprSelect || !actionSelect) return;
+  const selectedUserId = userSelect.value;
   const users = Array.isArray(SETTINGS_DATA.registry_users) ? SETTINGS_DATA.registry_users : [];
   const devices = Array.isArray(DEVICES) ? DEVICES : [];
   userSelect.innerHTML = users.map(user => `<option value="${escapeHtml(user.id)}">${escapeHtml(user.name || user.id)}</option>`).join('');
+  if (users.some(user => String(user.id) === selectedUserId)) userSelect.value = selectedUserId;
   const deviceOptions = devices.map(device => `<option value="${escapeHtml(guestDeviceId(device))}">${escapeHtml(device.name || device.device_name || guestDeviceId(device))}</option>`).join('');
   entrySelect.innerHTML = deviceOptions;
   anprSelect.innerHTML = deviceOptions;
