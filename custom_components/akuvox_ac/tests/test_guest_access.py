@@ -93,6 +93,10 @@ def test_anpr_devices_serialize_for_dashboard_overview():
         "name": "Front Drive", "ip": "192.168.1.21", "online": True,
         "status": "online", "last_checked": last_seen,
     }]
+    later = http_module.dt_util.now() + http_module.dt.timedelta(minutes=16)
+    stale = http_module._serialize_anpr_devices({"settings_store": settings}, now=later)
+    assert stale[0]["status"] == "awaiting_event"
+    assert stale[0]["online"] is False
 
 
 def test_camera_plate_mapping_can_be_updated_and_rejects_invalid_values(monkeypatch):
@@ -244,9 +248,10 @@ def test_hikvision_camera_credentials_are_digest_only_at_rest(monkeypatch):
     class Request:
         app = {"hass": hass}
         headers = {}
+        payload = {"operation": "create_camera", "camera_id": "drive", "display_name": "Drive ANPR", "manufacturer": "hikvision", "front_is_arrival": False, "entry_id": "gate-entry", "remote_ip": "192.168.1.20"}
 
         async def json(self):
-            return {"operation": "create_camera", "camera_id": "drive", "display_name": "Drive ANPR", "manufacturer": "hikvision", "front_is_arrival": False, "entry_id": "gate-entry", "remote_ip": "192.168.1.20"}
+            return self.payload
 
     monkeypatch.setattr(http_module, "_request_can_manage_dashboard_access", lambda *_: True)
     response = asyncio.run(http_module.AkuvoxGuestAdmin().post(Request()))
@@ -258,6 +263,9 @@ def test_hikvision_camera_credentials_are_digest_only_at_rest(monkeypatch):
     assert stored["manufacturer"] == "hikvision"
     assert stored["display_name"] == "Drive ANPR"
     assert stored["front_is_arrival"] is False
+    Request.payload = {**Request.payload, "camera_id": "unsupported", "manufacturer": "other"}
+    rejected = asyncio.run(http_module.AkuvoxGuestAdmin().post(Request()))
+    assert rejected["args"][0]["error"] == "unsupported ANPR manufacturer"
 
 
 def test_guest_admin_rejects_non_admin_and_guest_bootstrap_rejects_http(monkeypatch):
