@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Iterable, Set, Deque
 
 from aiohttp import ClientSession, BasicAuth
-from urllib.parse import urlsplit, urlencode, unquote
+from urllib.parse import urljoin, urlsplit, urlencode, unquote
 
 from .const import (
     DEFAULT_DIAGNOSTICS_HISTORY_LIMIT,
@@ -101,7 +101,7 @@ class AkuvoxAPI:
         username: Optional[str] = None,
         password: Optional[str] = None,
         use_https: bool = False,
-        verify_ssl: bool = True,
+        verify_ssl: bool = False,
         session: Optional[ClientSession] = None,
         diagnostics_history_limit: Optional[int] = None,
     ):
@@ -109,6 +109,7 @@ class AkuvoxAPI:
         self.port = 80
         self.username = username
         self.password = password
+        self._verify_ssl = bool(verify_ssl)
         # Keep legacy transport arguments accepted, but Akuvox device requests
         # always use the device's HTTP API on port 80.
         self.use_https = False
@@ -183,17 +184,23 @@ class AkuvoxAPI:
         port: int,
         verify: bool,
     ) -> Optional[str]:
-        """Login like the Akuvox web UI and return a token cookie for web-only APIs."""
-        port = 80
+        """Login like the Akuvox web UI and return its session cookie."""
 
         if self._web_token_cookie:
             return self._web_token_cookie
         if not self.username or self.password is None:
             return None
 
-        scheme = "http"
-        origin = f"{scheme}://{self.host}:{port}"
-        ssl_arg = None
+        use_https, port, _verify = self._detected or (False, 80, True)
+        if not use_https:
+            # The web UI's base64 challenge response is reversible. Never send
+            # it over HTTP, including on devices that do not redirect to TLS.
+            return None
+        scheme = "https" if use_https else "http"
+        default_port = 443 if use_https else 80
+        origin = f"{scheme}://{self.host}"
+        if port != default_port:
+            origin += f":{port}"
         headers = {
             "Accept": "application/json, text/plain, */*",
             "Content-Type": "application/json;charset=UTF-8",
@@ -201,89 +208,181 @@ class AkuvoxAPI:
             "Referer": f"{origin}/",
         }
 
-        try:
-            async with self._session.post(
-                f"{origin}/api/login/set",
-                json={"target": "login", "action": "set"},
-                headers=headers,
-                ssl=ssl_arg,
-                timeout=10,
-                allow_redirects=False,
-            ) as response:
-                challenge_payload = await response.json(content_type=None)
-                if 300 <= response.status < 400:
-                    raise RuntimeError(
-                        f"Akuvox HTTP login endpoint returned redirect HTTP {response.status}; redirects are disabled"
+        # The device UI's request interceptor rewrites /api/login/* to
+        # /api/web/login/* and base64-encodes challenge + password.  Keep the
+        # older GET/AES challenge as a fallback for earlier firmware.
+        login_variants = (
+            ("POST", "/api/web/login/set", {"target": "login", "action": "set"}, "base64"),
+            ("GET", "/api/web/login/set", None, "aes"),
+            ("POST", "/api/login/set", {"target": "login", "action": "set"}, "aes"),
+        )
+        for challenge_method, challenge_path, challenge_body, password_format in login_variants:
+            try:
+                challenge_result = await self._request_json(
+                    challenge_method,
+                    f"{origin}{challenge_path}",
+                    headers=headers,
+                    timeout=10,
+                    json=challenge_body,
+                )
+            except Exception as err:
+                _LOGGER.debug("Akuvox web login challenge failed: %s", err)
+                continue
+
+            challenge = str(
+                (challenge_result["data"].get("data") or {}).get("encrypt") or ""
+            ) if isinstance(challenge_result.get("data"), dict) else ""
+            if not challenge:
+                continue
+
+            try:
+                if password_format == "base64":
+                    encrypted_password = base64.b64encode(
+                        f"{challenge}{self.password}".encode("utf-8")
+                    ).decode("ascii")
+                else:
+                    encrypted_password = self._cryptojs_aes_encrypt(
+                        json.dumps(self.password), challenge
                     )
-                response.raise_for_status()
-        except Exception as err:
-            _LOGGER.debug("Akuvox web login challenge failed: %s", err)
-            return None
-
-        challenge = ""
-        try:
-            challenge = str((challenge_payload.get("data") or {}).get("encrypt") or "")
-        except Exception:
-            challenge = ""
-        if not challenge:
-            return None
-
-        try:
-            encrypted_password = self._cryptojs_aes_encrypt(
-                json.dumps(self.password),
-                challenge,
-            )
-        except Exception as err:
-            _LOGGER.debug("Akuvox web login password encryption failed: %s", err)
-            return None
-
-        try:
-            async with self._session.post(
-                f"{origin}/api/web/login/login",
-                json={
-                    "target": "login",
-                    "action": "login",
-                    "data": {
-                        "userName": self.username,
-                        "password": encrypted_password,
+                login_result = await self._request_json(
+                    "POST",
+                    f"{origin}/api/web/login/login",
+                    headers=headers,
+                    timeout=10,
+                    json={
+                        "target": "login",
+                        "action": "login",
+                        "data": {
+                            "userName": self.username,
+                            "password": encrypted_password,
+                        },
                     },
-                },
-                headers=headers,
-                ssl=ssl_arg,
-                timeout=10,
-                allow_redirects=False,
-            ) as response:
-                login_payload = await response.json(content_type=None)
-                if 300 <= response.status < 400:
-                    raise RuntimeError(
-                        f"Akuvox HTTP login endpoint returned redirect HTTP {response.status}; redirects are disabled"
-                    )
-                response.raise_for_status()
-                set_cookie = response.headers.get("Set-Cookie") or ""
-        except Exception as err:
-            _LOGGER.debug("Akuvox web login failed: %s", err)
-            return None
+                )
+            except Exception as err:
+                _LOGGER.debug("Akuvox web login failed: %s", err)
+                continue
 
-        token = ""
-        try:
-            token = str((login_payload.get("data") or {}).get("token") or "")
-        except Exception:
+            login_payload = login_result.get("data")
             token = ""
-        if not token and set_cookie:
-            first_cookie = set_cookie.split(";", 1)[0].strip()
-            if first_cookie.lower().startswith("token="):
-                self._web_token_cookie = first_cookie
+            if isinstance(login_payload, dict):
+                token = str((login_payload.get("data") or {}).get("token") or "")
+            if not token:
+                set_cookie = str(login_result.get("headers", {}).get("Set-Cookie") or "")
+                first_cookie = set_cookie.split(";", 1)[0].strip()
+                if first_cookie.lower().startswith("token="):
+                    self._web_token_cookie = first_cookie
+                    return self._web_token_cookie
+            if token:
+                self._web_token_cookie = f"token={token}"
                 return self._web_token_cookie
-        if not token:
-            return None
+        return None
 
-        self._web_token_cookie = f"token={token}"
-        return self._web_token_cookie
+    def _https_redirect_target(self, url: str, status: int, location: str) -> Optional[str]:
+        """Allow only an HTTP-to-HTTPS redirect to the same device and path."""
+        if status not in (307, 308) or not location:
+            return None
+        target_url = urljoin(url, location)
+        source = urlsplit(url)
+        target = urlsplit(target_url)
+        if (
+            source.scheme.lower() != "http"
+            or target.scheme.lower() != "https"
+            or (target.hostname or "").lower() != self.host.lower()
+            or target.port not in (None, 443)
+            or target.username is not None
+            or target.password is not None
+            or target.path != source.path
+            or target.query != source.query
+        ):
+            return None
+        return target_url
+
+    def _set_detected_transport(self, use_https: bool, port: int, verify: bool) -> None:
+        """Keep the effective transport visible to diagnostics consumers."""
+        self._detected = (use_https, port, verify)
+        self.use_https = use_https
+        self.port = port
+        self.verify_ssl = verify if use_https else None
+        self.scheme = "https" if use_https else "http"
+
+    async def _request_json(self, method: str, url: str, **kwargs: Any) -> Dict[str, Any]:
+        """Make one request, following only a same-device HTTP-to-HTTPS 307/308."""
+        request = self._session.post if method.upper() == "POST" else self._session.get
+        kwargs["allow_redirects"] = False
+        if urlsplit(url).scheme.lower() == "https":
+            # Akuvox commonly ships with a self-signed certificate.  This is
+            # restricted to the configured device host and its HTTPS API. The
+            # default is unverified for out-of-box self-signed interoperability;
+            # an explicit verify_ssl=True setting restores normal verification.
+            kwargs["ssl"] = self._verify_ssl
+
+        async def _read_response(response: Any, request_url: str) -> Dict[str, Any]:
+            text = None
+            try:
+                data = await response.json(content_type=None)
+            except Exception:
+                text = await response.text()
+                data = {"_raw": text}
+            if 300 <= response.status < 400:
+                raise RuntimeError(
+                    f"Akuvox API redirect HTTP {response.status} was not a same-device HTTPS upgrade"
+                )
+            response.raise_for_status()
+            return {
+                "status": response.status,
+                "data": data,
+                "text": text,
+                "headers": dict(response.headers),
+                "url": request_url,
+            }
+
+        async with request(url, **kwargs) as response:
+            target_url = self._https_redirect_target(
+                url,
+                response.status,
+                str(response.headers.get("Location") or ""),
+            )
+            if not target_url:
+                return await _read_response(response, url)
+
+        secure_kwargs = dict(kwargs)
+        secure_kwargs["ssl"] = self._verify_ssl
+        self._set_detected_transport(True, 443, self._verify_ssl)
+        secure_headers = dict(secure_kwargs.get("headers") or {})
+        target_parts = urlsplit(target_url)
+        target_host = target_parts.hostname or self.host
+        if ":" in target_host and not target_host.startswith("["):
+            target_host = f"[{target_host}]"
+        if target_parts.port not in (None, 443):
+            target_host = f"{target_host}:{target_parts.port}"
+        secure_origin = f"https://{target_host}"
+        for key in ("Origin", "Referer"):
+            value = secure_headers.get(key)
+            if isinstance(value, str) and value.startswith("http://"):
+                secure_headers[key] = secure_origin if key == "Origin" else f"{secure_origin}/"
+        secure_kwargs["headers"] = secure_headers
+        async with request(target_url, **secure_kwargs) as response:
+            return await _read_response(response, target_url)
+
+    @staticmethod
+    def _web_api_path(rel: str, payload: Optional[Dict[str, Any]]) -> str:
+        """Map raw API paths to the web-session routes used by Akuvox's UI."""
+        if rel.startswith("/api/web/"):
+            return rel
+        if rel in ("/api", "/api/") and isinstance(payload, dict):
+            target = payload.get("target")
+            action = payload.get("action")
+            if target and action:
+                return f"/api/web/{target}/{action}"
+        if rel.startswith("/api/"):
+            return f"/api/web/{rel[len('/api/'):]}"
+        return rel
 
     async def _ensure_detected(self):
-        """Check the configured local HTTP API endpoint once."""
+        """Detect whether the local API requires HTTPS."""
         if self._detected:
             return
+        http_available = False
         for path in ("/api/system/status", "/api/"):
             url = f"http://{self.host}:80{path}"
             try:
@@ -291,21 +390,64 @@ class AkuvoxAPI:
                     url,
                     headers=self._headers(),
                     timeout=5,
-                    auth=self._auth,
+                    auth=None,
                     allow_redirects=False,
                 ) as response:
                     _LOGGER.debug(
                         "Akuvox probe %s -> %s %s", url, response.status, response.reason
                     )
-                    if 200 <= response.status < 300 or 400 <= response.status < 500:
-                        self._detected = (False, 80, True)
+                    if self._https_redirect_target(
+                        url,
+                        response.status,
+                        str(response.headers.get("Location") or ""),
+                    ):
+                        self._set_detected_transport(True, 443, self._verify_ssl)
                         return
+                    if 200 <= response.status < 300 or 400 <= response.status < 500:
+                        http_available = True
             except Exception as err:
                 _LOGGER.debug("Akuvox probe failed: %s -> %s", url, err)
 
+        # Some firmware only reveals the HTTPS API to an unauthenticated client;
+        # probing HTTP with credentials would disclose them before a redirect.
+        # Test HTTPS directly without credentials before accepting HTTP as the
+        # device transport.
+        for path in ("/api/system/status", "/api/"):
+            url = f"https://{self.host}:443{path}"
+            try:
+                async with self._session.get(
+                    url,
+                    headers=self._headers(),
+                    timeout=5,
+                    auth=None,
+                    ssl=self._verify_ssl,
+                    allow_redirects=False,
+                ) as response:
+                    _LOGGER.debug(
+                        "Akuvox HTTPS probe %s -> %s %s",
+                        url,
+                        response.status,
+                        response.reason,
+                    )
+                    if 200 <= response.status < 300 or 400 <= response.status < 500:
+                        self._set_detected_transport(True, 443, self._verify_ssl)
+                        return
+            except Exception as err:
+                _LOGGER.debug("Akuvox HTTPS probe failed: %s -> %s", url, err)
+
+        if http_available:
+            self._set_detected_transport(False, 80, True)
+
     # -------------------- low-level request helpers --------------------
-    async def _request_attempts(self, method: str, rel_paths: Iterable[str], payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        """Try endpoint paths over authenticated HTTP on port 80 only."""
+    async def _request_attempts(
+        self,
+        method: str,
+        rel_paths: Iterable[str],
+        payload: Optional[Dict[str, Any]] = None,
+        *,
+        _session_retry: bool = False,
+    ) -> Dict[str, Any]:
+        """Try device API paths using the authenticated Akuvox web session."""
         await self._ensure_detected()
         def _redact(obj: Any) -> Any:
             if isinstance(obj, dict):
@@ -319,50 +461,78 @@ class AkuvoxAPI:
 
         last_error: Optional[Exception] = None
         for rel in tuple(rel_paths) or ("/api/",):
-            url = f"http://{self.host}:80{rel}"
+            web_cookie = None
+            if self.username and self.password is not None and rel.startswith("/api/"):
+                web_cookie = await self._web_login_cookie(
+                    use_https=False,
+                    port=80,
+                    verify=False,
+                )
+            request_rel = self._web_api_path(rel, payload) if web_cookie else rel
+            use_https, port, verify = self._detected or (False, 80, True)
+            scheme = "https" if use_https else "http"
+            url = f"{scheme}://{self.host}:{port}{request_rel}"
             entry: Dict[str, Any] = {
                 "timestamp": _utc_now_iso(),
                 "method": method,
                 "url": url,
-                "path": rel,
-                "scheme": "http",
-                "port": 80,
-                "verify_ssl": None,
+                "path": request_rel,
+                "scheme": scheme,
+                "port": port,
+                "verify_ssl": verify if use_https else None,
             }
             if method == "POST" and payload is not None:
                 entry["payload"] = _redact(payload)
             start = time.perf_counter()
             try:
-                request = self._session.post if method == "POST" else self._session.get
                 request_kwargs = {
                     "headers": self._headers(),
                     "timeout": 15,
-                    "auth": self._auth,
-                    "allow_redirects": False,
+                    "auth": None if web_cookie else self._auth,
                 }
+                if not use_https and self.username and self.password is not None:
+                    raise RuntimeError(
+                        "Refusing to send Akuvox credentials over unencrypted HTTP"
+                    )
+                if web_cookie:
+                    origin = f"{scheme}://{self.host}"
+                    if port != (443 if use_https else 80):
+                        origin += f":{port}"
+                    request_kwargs["headers"] = {
+                        **request_kwargs["headers"],
+                        "Origin": origin,
+                        "Referer": f"{origin}/",
+                        "Cookie": web_cookie,
+                    }
                 if method == "POST":
                     request_kwargs["json"] = payload or {}
-                async with request(url, **request_kwargs) as response:
-                    text = None
-                    try:
-                        data = await response.json(content_type=None)
-                    except Exception:
-                        text = await response.text()
-                        data = {"_raw": text}
-                    entry["status"] = response.status
-                    if 300 <= response.status < 400:
-                        raise RuntimeError(
-                            f"Akuvox HTTP endpoint returned redirect HTTP {response.status}; HTTPS redirects are disabled"
+                result = await self._request_json(method, url, **request_kwargs)
+                data = result["data"]
+                entry["status"] = result["status"]
+                entry["url"] = result["url"]
+                entry["scheme"] = urlsplit(result["url"]).scheme
+                entry["port"] = urlsplit(result["url"]).port or 443
+                entry["verify_ssl"] = self._verify_ssl if entry["scheme"] == "https" else None
+                entry["ok"] = 200 <= result["status"] < 400
+                retcode, message = self._parse_result_status(data)
+                if retcode is not None and not _retcode_is_success(retcode):
+                    entry["ok"] = False
+                    if (
+                        web_cookie
+                        and not _session_retry
+                        and retcode == -100
+                        and "session" in str(message or "").lower()
+                    ):
+                        self._web_token_cookie = None
+                        return await self._request_attempts(
+                            method, (rel,), payload, _session_retry=True
                         )
-                    entry["ok"] = 200 <= response.status < 400
-                    retcode, _message = self._parse_result_status(data)
-                    if retcode is not None and not _retcode_is_success(retcode):
-                        entry["ok"] = False
-                    entry["response_excerpt"] = (
-                        _truncate_string(text) if text else _redact(data)
-                    )
-                    response.raise_for_status()
-                    return data
+                entry["response_excerpt"] = (
+                    _truncate_string(result["text"])
+                    if result["text"]
+                    else _redact(data)
+                )
+                return data
             except Exception as err:
                 last_error = err
                 entry.setdefault("status", getattr(err, "status", None))
@@ -1419,11 +1589,13 @@ class AkuvoxAPI:
                         url,
                         headers=self._headers(),
                         timeout=5,
-                        auth=self._auth,
+                        auth=None,
                         allow_redirects=False,
                     ) as r:
                         item["status"] = r.status
                         item["ok"] = 200 <= r.status < 500
+                        if 300 <= r.status < 400:
+                            item["redirect_location"] = r.headers.get("Location")
                         if not item["ok"]:
                             try:
                                 item["error"] = await r.text()
@@ -1435,11 +1607,13 @@ class AkuvoxAPI:
                         json=payload or {},
                         headers=self._headers(),
                         timeout=5,
-                        auth=self._auth,
+                        auth=None,
                         allow_redirects=False,
                     ) as r:
                         item["status"] = r.status
                         item["ok"] = 200 <= r.status < 500
+                        if 300 <= r.status < 400:
+                            item["redirect_location"] = r.headers.get("Location")
                         if not item["ok"]:
                             try:
                                 item["error"] = await r.text()
@@ -1450,7 +1624,7 @@ class AkuvoxAPI:
                         url,
                         headers=self._headers(),
                         timeout=5,
-                        auth=self._auth,
+                        auth=None,
                         allow_redirects=False,
                     ) as r:
                         item["status"] = r.status
@@ -1486,7 +1660,21 @@ class AkuvoxAPI:
         ok = successful_attempt is not None
 
         if successful_attempt:
-            self._detected = (False, 80, True)
+            redirect = str(successful_attempt.get("redirect_location") or "")
+            if self._https_redirect_target(
+                str(successful_attempt.get("url") or ""),
+                int(successful_attempt.get("status") or 0),
+                redirect,
+            ):
+                self._set_detected_transport(True, 443, self._verify_ssl)
+            else:
+                # A non-redirecting HTTP response (for example 401) only proves
+                # that something answered on port 80. Verify whether the API is
+                # also available on HTTPS before locking the transport to HTTP;
+                # credentialed API requests intentionally refuse plaintext.
+                await self._ensure_detected()
+                if self._detected is None:
+                    self._set_detected_transport(False, 80, True)
 
         return {"ok": ok, "attempts": attempts}
 
@@ -1643,7 +1831,7 @@ class AkuvoxAPI:
         """Return recent call log entries (best effort)."""
 
         for payload in (
-            {"target": "calllog", "action": "get"},
+            {"target": "calllog", "action": "get", "data": {"page": 1}},
         ):
             try:
                 r = await self._post_api(payload)
@@ -1682,14 +1870,18 @@ class AkuvoxAPI:
     async def user_list(self, *, strict: bool = False) -> List[Dict[str, Any]]:
         """Read users, optionally distinguishing an empty device from a failed read."""
         rel_paths = (
-            "/new_api/user/get",
-            "/api/user/get",
             "/api/web/user/get",
+            "/api/user/get",
+            "/new_api/user/get",
         )
 
         last_error: Optional[Exception] = None
         for payload in (
-            {"target": "user", "action": "get"},
+            {
+                "target": "user",
+                "action": "get",
+                "data": {"page": 1, "SourceType": "All"},
+            },
         ):
             for rel in rel_paths:
                 try:
@@ -1714,9 +1906,9 @@ class AkuvoxAPI:
             return []
 
         rel_paths = (
-            "/new_api/user/get",
-            "/api/user/get",
             "/api/web/user/get",
+            "/api/user/get",
+            "/new_api/user/get",
         )
 
         def _matches(item: Dict[str, Any]) -> bool:
@@ -1864,20 +2056,37 @@ class AkuvoxAPI:
             rel: str,
             field_name: str,
         ) -> Dict[str, Any]:
-            use_https, port, verify = False, 80, True
-            scheme = "http"
-            url = f"{scheme}://{self.host}:{port}{rel}"
-            ssl_arg = None
+            use_https, port, verify = self._detected or (False, 80, True)
+            if not use_https:
+                raise RuntimeError("Refusing to upload face data over unencrypted HTTP")
+            scheme = "https" if use_https else "http"
+            default_port = 443 if use_https else 80
+            origin = f"{scheme}://{self.host}"
+            if port != default_port:
+                origin += f":{port}"
+            cookie = None
+            if rel.startswith(("/api/", "/web/")):
+                cookie = await self._web_login_cookie(
+                    use_https=use_https,
+                    port=port,
+                    verify=verify,
+                )
+            request_rel = (
+                self._web_api_path(rel, None)
+                if cookie and rel.startswith("/api/")
+                else rel
+            )
+            url = f"{origin}{request_rel}"
             attempt_payload = dict(payload_info)
             attempt_payload["formField"] = field_name
             entry: Dict[str, Any] = {
                 "timestamp": _utc_now_iso(),
                 "method": "POST",
                 "url": url,
-                "path": rel,
+                "path": request_rel,
                 "scheme": scheme,
                 "port": port,
-                "verify_ssl": None,
+                "verify_ssl": verify if use_https else None,
                 "payload": attempt_payload,
                 "diag_type": "upload:face",
             }
@@ -1887,7 +2096,6 @@ class AkuvoxAPI:
                 _LOGGER.debug(
                     "POST %s (face upload) filename=%s size=%s", url, safe_filename, len(file_bytes)
                 )
-                origin = f"{scheme}://{self.host}:{port}"
                 boundary = f"----AkuvoxFace{int(time.time() * 1000000)}"
                 escaped_filename = safe_filename.replace("\\", "_").replace('"', "_")
                 multipart_body = (
@@ -1904,42 +2112,30 @@ class AkuvoxAPI:
                     "Origin": origin,
                     "Referer": f"{origin}/",
                 }
-                cookie = None
-                if rel.startswith("/api/web/") or rel.startswith("/web/"):
-                    cookie = await self._web_login_cookie(
-                        use_https=use_https,
-                        port=port,
-                        verify=verify,
-                    )
-                    if cookie:
-                        request_headers["Cookie"] = cookie
-                async with self._session.post(
+                if cookie:
+                    request_headers["Cookie"] = cookie
+                result = await self._request_json(
+                    "POST",
                     url,
                     data=multipart_body,
                     headers=request_headers,
-                    ssl=ssl_arg,
                     timeout=30,
                     auth=None if cookie else self._auth,
-                    allow_redirects=False,
-                ) as r:
-                    txt = None
-                    try:
-                        data = await r.json(content_type=None)
-                    except Exception:
-                        txt = await r.text()
-                        data = {"_raw": txt}
-                    entry["status"] = r.status
-                    if 300 <= r.status < 400:
-                        raise RuntimeError(
-                            f"Akuvox HTTP face upload endpoint returned redirect HTTP {r.status}; HTTPS redirects are disabled"
-                        )
-                    entry["ok"] = 200 <= r.status < 400
-                    if txt is not None:
-                        entry["response_excerpt"] = _truncate_string(txt)
-                    else:
-                        entry["response_excerpt"] = _json_copy(data)
-                    r.raise_for_status()
-                    return data
+                    ssl=self._verify_ssl if use_https else None,
+                )
+                data = result["data"]
+                entry["status"] = result["status"]
+                entry["url"] = result["url"]
+                entry["scheme"] = urlsplit(result["url"]).scheme
+                entry["port"] = urlsplit(result["url"]).port or 443
+                entry["verify_ssl"] = self._verify_ssl if entry["scheme"] == "https" else None
+                entry["ok"] = 200 <= result["status"] < 400
+                entry["response_excerpt"] = (
+                    _truncate_string(result["text"])
+                    if result["text"] is not None
+                    else _json_copy(data)
+                )
+                return data
             except Exception as err:
                 entry.setdefault("status", getattr(err, "status", None))
                 entry["error"] = _truncate_string(str(err), 400)
@@ -1956,7 +2152,10 @@ class AkuvoxAPI:
             field_name: str,
         ) -> Dict[str, Any]:
             data = await _attempt(use_https, port, verify, rel, field_name)
-            if not (rel.startswith("/api/web/") or rel.startswith("/web/")):
+            if not (
+                self._web_api_path(rel, None).startswith("/api/web/")
+                or rel.startswith("/web/")
+            ):
                 return data
 
             retcode, message = self._parse_result_status(data)
@@ -1967,7 +2166,8 @@ class AkuvoxAPI:
                 return await _attempt(use_https, port, verify, rel, field_name)
             return data
 
-        bases: List[Tuple[bool, int, bool]] = [(False, 80, True)]
+        await self._ensure_detected()
+        bases: List[Tuple[bool, int, bool]] = [self._detected or (False, 80, True)]
 
         form_field_names = ("file", "importFile")
         for use_https, port, verify in bases:
