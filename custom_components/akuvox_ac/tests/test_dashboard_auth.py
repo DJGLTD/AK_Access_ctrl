@@ -402,6 +402,84 @@ def test_self_service_profile_edits_are_limited_to_pin():
     ]
 
 
+def test_restricted_dashboard_state_is_redacted_if_state_build_fails():
+    partial_response = {
+        "kpis": {"users": 2, "devices": 1, "pending": 1},
+        "registry_users": [{"id": "HA001", "name": "Self"}, {"id": "HA002", "name": "Other"}],
+        "home_assistant_users": [{"id": "ha-other", "name": "Other"}],
+        "devices": [{"id": "device-1", "name": "Front door"}],
+        "access_events": [{"user_id": "HA002", "name": "Other"}],
+        "event_access": {"users": [{"id": "HA002", "name": "Other"}]},
+        "schedules": {"HA002": "Staff"},
+        "schedule_ids": {"HA002": "1001"},
+        "groups": ["Staff"],
+        "all_groups": ["Staff"],
+    }
+
+    http_module._redact_restricted_dashboard_response(partial_response)
+
+    assert partial_response["registry_users"] == []
+    assert partial_response["home_assistant_users"] == []
+    assert partial_response["devices"] == []
+    assert partial_response["access_events"] == []
+    assert partial_response["event_access"]["users"] == []
+    assert partial_response["schedules"] == {}
+    assert partial_response["schedule_ids"] == {}
+    assert partial_response["groups"] == []
+    assert partial_response["all_groups"] == []
+    assert partial_response["kpis"]["users"] == 0
+    assert partial_response["kpis"]["devices"] == 0
+
+
+def test_state_endpoint_redacts_partial_users_if_face_refresh_raises(monkeypatch):
+    async def resolved(value):
+        return value
+
+    hass = SimpleNamespace(
+        data={
+            DOMAIN: {
+                "users_store": _UsersStore(
+                    {
+                        "HA001": {"name": "Self"},
+                        "HA002": {"name": "Other"},
+                    }
+                )
+            }
+        }
+    )
+    request = _Request(user=_User("ha-user", "Limited", is_admin=False))
+    request.app = {"hass": hass}
+    monkeypatch.setattr(http_module, "_cleanup_stale_reservations", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(http_module, "_request_can_access_dashboard", lambda *_: True)
+    monkeypatch.setattr(http_module, "_request_is_admin", lambda *_: False)
+    monkeypatch.setattr(http_module, "_serialize_devices", lambda *_: ([{"id": "private-device"}], True))
+    monkeypatch.setattr(http_module, "_next_health_check_eta", lambda *_: None)
+    monkeypatch.setattr(
+        http_module,
+        "_dashboard_impersonation_payload",
+        lambda *_: resolved({"active": False, "is_admin": False}),
+    )
+    monkeypatch.setattr(http_module, "_effective_self_service_context", lambda *args, **kwargs: None)
+    monkeypatch.setattr(http_module, "_dashboard_access_payload", lambda *args: resolved({}))
+    monkeypatch.setattr(
+        http_module,
+        "_home_assistant_users_payload",
+        lambda *_: resolved([{"id": "other-ha-user", "name": "Other"}]),
+    )
+
+    async def fail_face_refresh(*args, **kwargs):
+        raise RuntimeError("injected state assembly failure")
+
+    monkeypatch.setattr(http_module, "_refresh_face_statuses", fail_face_refresh)
+
+    result = asyncio.run(http_module.AkuvoxUIView().get(request))
+    payload = result["args"][0]
+
+    assert payload["registry_users"] == []
+    assert payload["home_assistant_users"] == []
+    assert payload["devices"] == []
+
+
 def test_dashboard_frontend_contains_impersonation_controls():
     www = Path(http_module.STATIC_ROOT)
 
@@ -427,6 +505,16 @@ def test_dashboard_frontend_contains_impersonation_controls():
         assert "data-impersonate-user" in html
         assert "API_IMPERSONATION" in html
         assert "openInApp('index', {}, { replaceState: true });" in html
+
+    desktop_user_form = (www / "users.html").read_text(encoding="utf-8")
+    assert 'class="card p-3 mt-3 user-editor-card" id="userEditorCard"' in desktop_user_form
+    assert ".user-editor-card{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))" in desktop_user_form
+    assert "@media (max-width: 900px)" in desktop_user_form
+
+    desktop_settings = (www / "settings.html").read_text(encoding="utf-8")
+    assert '<div class="settings-grid">' in desktop_settings
+    assert "@media (max-width: 900px){.settings-grid{grid-template-columns:minmax(0,1fr);}" in desktop_settings
+    assert 'class="card settings-half schedule-card" id="access-schedules"' in desktop_settings
 
     overview = (www / "user_overview-mob.html").read_text(encoding="utf-8")
     assert "impersonationUrl" in overview

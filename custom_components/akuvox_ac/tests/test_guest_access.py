@@ -1,0 +1,416 @@
+import json
+import hashlib
+import re
+import pytest
+import asyncio
+from types import SimpleNamespace
+from pathlib import Path
+
+
+from custom_components.akuvox_ac.guest_access import (
+    ALLOWED_GUEST_ACTIONS,
+    hash_guest_secret,
+    hikvision_digest_ha1,
+    hikvision_digest_nonce_count,
+    normalize_guest_grants,
+    parse_hikvision_notification,
+    sanitize_guest_action_config,
+    normalize_ip_address,
+    verify_guest_secret,
+    verify_hikvision_digest,
+)
+from custom_components.akuvox_ac import http as http_module
+
+
+def test_guest_secret_is_only_stored_as_sha256_digest():
+    secret = "A" * 64
+    assert hash_guest_secret(secret) != secret
+    assert len(hash_guest_secret(secret)) == 64
+
+
+def test_guest_grants_are_restricted_to_known_actions():
+    assert normalize_guest_grants(["gate_open", "external_lights_on", "unknown"]) == {
+        "gate_open",
+        "external_lights_on",
+    }
+    assert normalize_guest_grants("gate_open") == set()
+    assert ALLOWED_GUEST_ACTIONS
+
+
+def test_parse_hikvision_isapi_anpr_xml_notification():
+    payload = b'''<EventNotificationAlert><eventType>ANPR</eventType><eventState>active</eventState><ANPR><licensePlate> ab12 cde </licensePlate></ANPR></EventNotificationAlert>'''
+    assert parse_hikvision_notification(payload) == {
+        "event_type": "anpr",
+        "event_state": "active",
+        "license_plate": "AB12CDE",
+    }
+
+
+def test_parse_hikvision_json_notification_and_reject_non_anpr():
+    payload = json.dumps({"eventType": "ANPR", "eventState": "active", "ANPR": {"licensePlate": "xy34 zzz"}}).encode()
+    parsed = parse_hikvision_notification(payload)
+    assert parsed["license_plate"] == "XY34ZZZ"
+    assert parse_hikvision_notification(b'{"eventType":"VMD","licensePlate":"XY34ZZZ"}') is None
+
+
+def test_parse_hikvision_multipart_wrapped_xml_and_alternate_plate_name():
+    payload = b'''--edge\r\nContent-Type: application/xml\r\n\r\n<EventNotificationAlert><eventType>ANPR</eventType><ANPR><plateNumber>ab12 cde</plateNumber></ANPR></EventNotificationAlert>\r\n--edge--'''
+    assert parse_hikvision_notification(payload)["license_plate"] == "AB12CDE"
+
+
+def test_parse_hikvision_rejects_oversized_or_malformed_payload():
+    assert parse_hikvision_notification(b"<x>") is None
+    assert parse_hikvision_notification(b"x" * 5_242_881) is None
+
+
+def test_parse_hikvision_multipart_payload_with_binary_image_suffix():
+    xml = b'<EventNotificationAlert><eventType>ANPR</eventType><ANPR><licensePlate>AB12CDE</licensePlate></ANPR></EventNotificationAlert>'
+    payload = b'--boundary\r\nContent-Type: application/xml\r\n\r\n' + xml + b'\r\n--boundary\r\nContent-Type: image/jpeg\r\n\r\n\xff\xd8\xff\x00\xff\xd9'
+    assert parse_hikvision_notification(payload)["license_plate"] == "AB12CDE"
+
+
+def test_parse_hikvision_rejects_entity_expansion_payload():
+    payload = b'<!DOCTYPE EventNotificationAlert [<!ENTITY x "ANPR">]><EventNotificationAlert><eventType>&x;</eventType></EventNotificationAlert>'
+    assert parse_hikvision_notification(payload) is None
+
+
+def test_action_configuration_requires_scoped_entry_and_domain_safe_entity():
+    assert sanitize_guest_action_config({
+        "action": "external_lights_on", "service": "light.turn_on",
+        "entity_id": "light.drive", "entry_id": "gate-entry",
+    }) == {
+        "action": "external_lights_on", "mode": "service", "service": "light.turn_on",
+        "entity_id": "light.drive", "entry_id": "gate-entry",
+    }
+    assert sanitize_guest_action_config({
+        "action": "external_lights_on", "service": "light.turn_on",
+        "entity_id": "light.drive",
+    }) is None
+
+
+def test_camera_source_ip_is_validated():
+    assert normalize_ip_address("192.168.1.20") == "192.168.1.20"
+    assert normalize_ip_address("") == ""
+    with pytest.raises(ValueError):
+        normalize_ip_address("not-an-ip")
+
+
+def test_hikvision_md5_digest_auth_matches_documented_http_host_scheme():
+    header = (
+        'Digest username="Mufasa", realm="testrealm@host.com", '
+        'nonce="dcd98b7102dd2f0e8b11d0f600bfb0c093", uri="/dir/index.html", '
+        'qop=auth, nc=00000001, cnonce="0a4f113b", '
+        'response="6629fae49393a05397450978507c4ef1", algorithm=MD5'
+    )
+    ha1 = hikvision_digest_ha1("Mufasa", "testrealm@host.com", "Circle Of Life")
+    assert verify_hikvision_digest(
+        header, method="GET", uri="/dir/index.html", username="Mufasa",
+        realm="testrealm@host.com", ha1=ha1, nonce="dcd98b7102dd2f0e8b11d0f600bfb0c093",
+    )
+    assert not verify_hikvision_digest(
+        header, method="POST", uri="/dir/index.html", username="Mufasa",
+        realm="testrealm@host.com", ha1=ha1, nonce="dcd98b7102dd2f0e8b11d0f600bfb0c093",
+    )
+    assert hikvision_digest_nonce_count(header) == 1
+    assert hikvision_digest_nonce_count('Digest username="x", nc=1') is None
+
+
+def test_guest_link_secret_can_be_verified_without_persisting_plaintext(monkeypatch):
+    settings = SimpleNamespace(data={"guest_users": {}, "guest_actions": {}, "anpr_cameras": {}}, saved=0)
+
+    async def save():
+        settings.saved += 1
+
+    settings.async_save = save
+    users = SimpleNamespace(get=lambda user_id, default=None: {"name": "Steve"} if user_id == "HA001" else default)
+    hass = SimpleNamespace(data={"akuvox_ac": {"settings_store": settings, "users_store": users}})
+
+    class Request:
+        app = {"hass": hass}
+        headers = {}
+
+        async def json(self):
+            return {"operation": "create_link", "user_id": "HA001", "actions": ["gate_open"]}
+
+    monkeypatch.setattr(http_module, "_request_can_manage_dashboard_access", lambda *_: True)
+    response = asyncio.run(http_module.AkuvoxGuestAdmin().post(Request()))
+    body = response["args"][0]
+    secret = body["url"].split("#", 1)[1]
+
+    assert settings.saved == 1
+    assert settings.data["guest_users"]["HA001"]["secret_hash"] != secret
+    assert verify_guest_secret(secret, settings.data["guest_users"]["HA001"]["secret_hash"])
+    assert settings.data["guest_users"]["HA001"]["actions"] == ["gate_open"]
+
+
+def test_hikvision_camera_credentials_are_digest_only_at_rest(monkeypatch):
+    settings = SimpleNamespace(data={"guest_users": {}, "guest_actions": {}, "anpr_cameras": {}})
+    settings.async_save = lambda: asyncio.sleep(0)
+    users = SimpleNamespace(get=lambda *_args, **_kwargs: {})
+    hass = SimpleNamespace(data={"akuvox_ac": {"settings_store": settings, "users_store": users, "gate-entry": {}}})
+
+    class Request:
+        app = {"hass": hass}
+        headers = {}
+
+        async def json(self):
+            return {"operation": "create_camera", "camera_id": "drive", "entry_id": "gate-entry", "remote_ip": "192.168.1.20"}
+
+    monkeypatch.setattr(http_module, "_request_can_manage_dashboard_access", lambda *_: True)
+    response = asyncio.run(http_module.AkuvoxGuestAdmin().post(Request()))
+    issued = response["args"][0]
+    stored = settings.data["anpr_cameras"]["drive"]
+    assert issued["authentication_method"] == "MD5digest"
+    assert stored["digest_ha1"] == hikvision_digest_ha1(issued["username"], "Akuvox ANPR", issued["password"])
+    assert issued["password"] not in str(settings.data)
+
+
+def test_guest_admin_rejects_non_admin_and_guest_bootstrap_rejects_http(monkeypatch):
+    hass = SimpleNamespace(data={})
+
+    class AdminRequest:
+        app = {"hass": hass}
+        headers = {}
+
+    monkeypatch.setattr(http_module, "_request_can_manage_dashboard_access", lambda *_: False)
+    admin_result = asyncio.run(http_module.AkuvoxGuestAdmin().post(AdminRequest()))
+    assert admin_result["kwargs"]["status"] == 403
+
+    class InsecureRequest:
+        secure = False
+        app = {"hass": hass}
+        headers = {}
+
+    session_result = asyncio.run(http_module.AkuvoxGuestSession().post(InsecureRequest()))
+    assert session_result["kwargs"]["status"] == 403
+
+
+def test_guest_action_enforces_origin_and_runs_only_granted_action(monkeypatch):
+    profile = {"name": "Steve", "status": "active"}
+    users = SimpleNamespace(get=lambda user_id, default=None: profile if user_id == "HA001" else default)
+    settings = SimpleNamespace(data={
+        "guest_users": {"HA001": {"enabled": True, "actions": ["gate_open"]}}, "anpr_cameras": {},
+        "guest_actions": {"gate_open": {"action": "gate_open", "mode": "akuvox", "entry_id": "gate-entry", "relay": "1"}},
+    })
+    session_key = hash_guest_secret("guest-session")
+    root = {
+        "settings_store": settings,
+        "users_store": users,
+        "guest_sessions": {session_key: {"user_id": "HA001", "actions": ["gate_open"], "expires_at": 4_000_000_000, "last_actions": []}},
+    }
+    hass = SimpleNamespace(data={"akuvox_ac": root})
+    calls = []
+
+    async def open_gate(*args, **kwargs):
+        calls.append(kwargs)
+        return {"ok": True}
+
+    monkeypatch.setattr(http_module, "async_open_gate", open_gate)
+
+    class Request:
+        app = {"hass": hass}
+        secure = True
+        scheme = "https"
+        host = "ha.example.test"
+        content_type = "application/json"
+        headers = {"Origin": "https://ha.example.test"}
+        cookies = {"akuvox_guest_session": "guest-session"}
+
+        async def json(self):
+            return {"action": "gate_open"}
+
+        def get(self, key, default=None):
+            return default
+
+    response = asyncio.run(http_module.AkuvoxGuestAction().post(Request()))
+    assert response["args"][0] == {"ok": True}
+    assert calls[0]["triggered_by_id"] == "HA001"
+    assert calls[0]["event_label"] == "Steve opened the gate"
+
+    Request.headers = {"Origin": "https://attacker.example"}
+    rejected = asyncio.run(http_module.AkuvoxGuestAction().post(Request()))
+    assert rejected["kwargs"]["status"] == 403
+    assert len(calls) == 1
+
+
+def test_hikvision_webhook_checks_camera_secret_and_ip_then_matches_active_plate(monkeypatch):
+    password = "camera-test-password"
+    username = "camera-drive"
+    realm = "Akuvox ANPR"
+    profile = {"name": "Steve", "status": "active", "license_plate": ["AB12 CDE"], "groups": ["Default"]}
+    users = SimpleNamespace(all=lambda: {"HA001": profile})
+    settings = SimpleNamespace(data={
+        "guest_users": {}, "guest_actions": {},
+        "anpr_cameras": {"drive": {"username": username, "digest_ha1": hikvision_digest_ha1(username, realm, password), "realm": realm, "entry_id": "gate-entry", "enabled": True, "remote_ip": "192.168.1.20"}},
+    }, get_credential_prompts=lambda: {"anpr": True})
+    root = {"settings_store": settings, "users_store": users, "gate-entry": {"options": {"participate_in_sync": True, "sync_groups": ["Default"]}}}
+    hass = SimpleNamespace(data={"akuvox_ac": root})
+    called = []
+
+    async def open_gate(*args, **kwargs):
+        called.append(kwargs)
+        return {"ok": True, "entry_id": "gate-entry"}
+
+    monkeypatch.setattr(http_module, "async_open_gate", open_gate)
+    body = b"<EventNotificationAlert><eventType>ANPR</eventType><eventState>active</eventState><ANPR><licensePlate>AB12 CDE</licensePlate></ANPR></EventNotificationAlert>"
+
+    class Content:
+        async def read(self, _limit):
+            return body
+
+    class Request:
+        app = {"hass": hass}
+        headers = {}
+        remote = "192.168.1.20"
+        secure = False
+        method = "POST"
+        path = "/api/akuvox_ac/anpr/drive"
+        rel_url = SimpleNamespace(raw_path=path)
+        content_length = len(body)
+        content = Content()
+
+    challenge = asyncio.run(http_module.AkuvoxHikvisionANPR().post(Request(), "drive"))
+    assert challenge.kwargs["status"] == 401
+    nonce = re.search(r'nonce="([^"]+)"', challenge.kwargs["headers"]["WWW-Authenticate"]).group(1)
+    cnonce = "client-random"
+    nonce_count = "00000001"
+    uri = Request.path
+    ha1 = hikvision_digest_ha1(username, realm, password)
+    ha2 = hashlib.md5(f"POST:{uri}".encode(), usedforsecurity=False).hexdigest()
+    response_hash = hashlib.md5(
+        f"{ha1}:{nonce}:{nonce_count}:{cnonce}:auth:{ha2}".encode(), usedforsecurity=False
+    ).hexdigest()
+    Request.headers = {"Authorization": (
+        f'Digest username="{username}", realm="{realm}", nonce="{nonce}", uri="{uri}", '
+        f'qop=auth, nc={nonce_count}, cnonce="{cnonce}", response="{response_hash}", algorithm=MD5'
+    )}
+    result = asyncio.run(http_module.AkuvoxHikvisionANPR().post(Request(), "drive"))
+    assert result["args"][0] == {"ok": True, "matched": True, "entry_id": "gate-entry"}
+    assert called[0]["triggered_by_name"] == "Steve"
+    assert called[0]["event_label"] == "ANPR access granted to Steve"
+
+    Request.remote = "192.168.1.21"
+    denied = asyncio.run(http_module.AkuvoxHikvisionANPR().post(Request(), "drive"))
+    assert denied["kwargs"]["status"] == 403
+    assert len(called) == 1
+
+
+def test_anpr_does_not_bypass_paused_user_or_sync_group_policy(monkeypatch):
+    profile = {"name": "Steve", "status": "active", "license_plate": ["AB12CDE"], "groups": ["Other"], "paused": True}
+    settings = SimpleNamespace(get_credential_prompts=lambda: {"anpr": True})
+    root = {"gate": {"options": {"participate_in_sync": True, "sync_groups": ["Default"]}}}
+
+    assert not http_module._anpr_user_is_allowed_for_device(profile, root, "gate", settings)
+    profile["paused"] = False
+    assert not http_module._anpr_user_is_allowed_for_device(profile, root, "gate", settings)
+    profile["groups"] = ["Default"]
+    assert http_module._anpr_user_is_allowed_for_device(profile, root, "gate", settings)
+    assert not http_module._anpr_user_is_allowed_for_device(
+        profile, root, "gate", SimpleNamespace(get_credential_prompts=lambda: {"anpr": False})
+    )
+
+
+def test_dashboard_guest_controls_are_scoped_to_linked_user(monkeypatch):
+    settings = SimpleNamespace(data={
+        "guest_users": {"HA001": {"enabled": True, "actions": ["gate_open"]}},
+        "guest_actions": {
+            "gate_open": {"action": "gate_open", "mode": "akuvox", "entry_id": "gate", "relay": "1"},
+            "gate_close": {"action": "gate_close", "mode": "service", "service": "switch.turn_off", "entity_id": "switch.gate", "entry_id": "gate"},
+        },
+    })
+    users = SimpleNamespace(get=lambda user_id, default=None: {"name": "Steve", "status": "active"} if user_id == "HA001" else default)
+    root = {"settings_store": settings, "users_store": users, "gate": {}}
+    hass = SimpleNamespace(data={"akuvox_ac": root})
+    monkeypatch.setattr(http_module, "_request_is_admin", lambda *_: False)
+
+    visible = http_module._dashboard_guest_controls(
+        hass, SimpleNamespace(), root, {"user_id": "HA001"}
+    )
+    assert [action["id"] for action in visible] == ["gate_open"]
+    assert http_module._dashboard_guest_controls(hass, SimpleNamespace(), root, None) == []
+    settings.data["guest_users"]["HA001"]["enabled"] = False
+    assert http_module._dashboard_guest_controls(hass, SimpleNamespace(), root, {"user_id": "HA001"}) == []
+
+
+def test_manual_guest_control_event_is_recorded_for_alert_flow():
+    calls = []
+
+    class Coordinator:
+        device_name = "Gate"
+        health = {}
+
+        async def async_handle_manual_event(self, event):
+            calls.append(event)
+
+    hass = SimpleNamespace(data={"akuvox_ac": {"access_history": http_module.AccessHistory()}})
+    root = {"gate-entry": {"coordinator": Coordinator(), "device_name": "Gate"}}
+    asyncio.run(http_module._record_guest_action(
+        hass, root, entry_id="gate-entry", user_id="HA001", user_name="Steve", action="gate_hold_open"
+    ))
+
+    assert calls[0]["Event"] == "Steve held the gate open"
+    assert calls[0]["Result"] == "Access Granted"
+    assert calls[0]["UserID"] == "HA001"
+
+
+def test_dashboard_control_endpoint_rechecks_linked_users_action_grant(monkeypatch):
+    settings = SimpleNamespace(data={
+        "guest_users": {"HA001": {"enabled": True, "actions": ["gate_open"]}},
+        "guest_actions": {"gate_open": {"action": "gate_open", "mode": "akuvox", "entry_id": "gate-entry", "relay": "1"}},
+    })
+    profile = {"name": "Steve", "status": "active"}
+    users = SimpleNamespace(get=lambda user_id, default=None: profile if user_id == "HA001" else default)
+    root = {"settings_store": settings, "users_store": users, "gate-entry": {}}
+    hass = SimpleNamespace(data={"akuvox_ac": root})
+    self_service = {"user_id": "HA001", "ha_user_name": "Steve"}
+    executed = []
+
+    async def impersonation(*_args, **_kwargs):
+        return {"active": False, "is_admin": False}
+
+    async def execute(*_args, **kwargs):
+        executed.append(kwargs)
+
+    monkeypatch.setattr(http_module, "_request_can_access_dashboard", lambda *_: True)
+    monkeypatch.setattr(http_module, "_request_is_admin", lambda *_: False)
+    monkeypatch.setattr(http_module, "_dashboard_impersonation_payload", impersonation)
+    monkeypatch.setattr(http_module, "_effective_self_service_context", lambda *_args, **_kwargs: self_service)
+    monkeypatch.setattr(http_module, "_execute_configured_guest_action", execute)
+
+    class Request(dict):
+        app = {"hass": hass}
+        headers = {}
+
+        async def json(self):
+            return {"action": "dashboard_guest_action", "payload": {"action_id": "gate_open"}}
+
+    request = Request(context=None)
+    result = asyncio.run(http_module.AkuvoxUIAction().post(request))
+    assert result["args"][0] == {"ok": True}
+    assert executed[0]["user_id"] == "HA001"
+
+    settings.data["guest_users"]["HA001"]["actions"] = ["gate_close"]
+    denied = asyncio.run(http_module.AkuvoxUIAction().post(request))
+    assert denied["kwargs"]["status"] == 403
+    assert len(executed) == 1
+
+
+def test_guest_and_dashboard_control_pages_are_wired_without_exposing_secrets():
+    www = Path(http_module.STATIC_ROOT)
+    guest_html = (www / "guest_access.html").read_text(encoding="utf-8")
+    guest_js = (www / "guest_access.js").read_text(encoding="utf-8")
+    settings_html = (www / "settings.html").read_text(encoding="utf-8")
+    dashboard_html = (www / "index.html").read_text(encoding="utf-8")
+    assert '/api/akuvox_ac/guest/session' in guest_js
+    assert "history.replaceState" in guest_js
+    assert 'id="guestAccessCard"' in settings_html
+    assert "guestCreateLinkBtn" in settings_html
+    assert "anprCreateBtn" in settings_html
+    assert 'id="dashboardGuestControls"' in dashboard_html
+    assert "renderGuestControls(state.guest_controls)" in dashboard_html
+    assert "localStorage" not in guest_js
+    assert "secret=" not in guest_html
+    assert sanitize_guest_action_config({
+        "action": "gate_close", "service": "homeassistant.turn_off",
+        "entity_id": "switch.gate", "entry_id": "gate-entry",
+    }) is None

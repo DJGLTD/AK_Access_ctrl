@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import inspect
 import json
 import logging
@@ -77,6 +78,24 @@ from .access_history import (
 from .reboot_schedule import normalize_reboot_schedule
 from .phone import normalize_phone_number
 from .pin import normalize_pin, validate_pin
+from .guest_access import (
+    ALLOWED_GUEST_ACTIONS,
+    GUEST_ACTION_LABELS,
+    access_schedule_is_active,
+    hikvision_digest_fields,
+    hikvision_digest_ha1,
+    hikvision_digest_nonce_count,
+    MAX_HIKVISION_BODY,
+    hash_guest_secret,
+    new_guest_secret,
+    normalize_ip_address,
+    normalize_license_plate,
+    normalize_guest_grants,
+    parse_hikvision_notification,
+    sanitize_guest_action_config,
+    verify_guest_secret,
+    verify_hikvision_digest,
+)
 
 COMPONENT_ROOT = Path(__file__).parent
 STATIC_ROOT = COMPONENT_ROOT / "www"
@@ -3003,6 +3022,7 @@ async def async_open_gate(
     delay: Any = None,
     triggered_by_id: str = "",
     triggered_by_name: str = "",
+    event_label: str = "",
 ) -> Dict[str, Any]:
     """Trigger a configured Akuvox door relay and publish a local access event."""
 
@@ -3072,7 +3092,7 @@ async def async_open_gate(
     now = dt_util.now().replace(microsecond=0)
     timestamp = now.isoformat()
     device_name = _best_name(coord, bucket)
-    title = f"Opened with Home Assistant by {display_actor}"
+    title = str(event_label or "").strip() or f"Opened with Home Assistant by {display_actor}"
     event: Dict[str, Any] = {
         "_source": "home_assistant",
         "_category": "access",
@@ -4123,6 +4143,49 @@ class AkuvoxDashboardView(HomeAssistantView):
         return web.FileResponse(asset, headers={"X-AK-AC-Variant": variant})
 
 
+def _redact_restricted_dashboard_response(response: Dict[str, Any]) -> None:
+    """Fail closed if state assembly fails for a restricted dashboard user."""
+    for key in ("registry_users", "home_assistant_users", "devices", "access_events"):
+        response[key] = []
+    for key in ("schedules", "schedule_ids"):
+        response[key] = {}
+    for key in ("groups", "all_groups"):
+        response[key] = []
+    response["capabilities"] = {"alarm_relay": False}
+    response["guest_controls"] = []
+    event_access = response.get("event_access")
+    if isinstance(event_access, dict):
+        event_access.update(
+            {
+                "can_manage": False,
+                "viewer_user_id": "",
+                "default_user_id": "",
+                "visible_user_ids": [],
+                "users": [],
+            }
+        )
+    kpis = response.get("kpis")
+    if isinstance(kpis, dict):
+        for key in ("users", "devices", "pending"):
+            kpis[key] = 0
+        for key in (
+            "events_last_sync",
+            "next_sync_eta",
+            "next_health_check_eta",
+            "auto_sync_time",
+        ):
+            kpis[key] = None
+        kpis["next_sync"] = "—"
+    response["dashboard_access"] = {"can_manage": False, "self_service": True}
+    response["impersonation"] = {
+        "can_manage": False,
+        "active": False,
+        "user_id": "",
+        "user_name": "",
+        "is_admin": False,
+    }
+
+
 class AkuvoxUIView(HomeAssistantView):
     url = "/api/akuvox_ac/ui/state"
     name = "api:akuvox_ac:ui_state"
@@ -4194,6 +4257,9 @@ class AkuvoxUIView(HomeAssistantView):
         }
 
         kpis: Dict[str, Any] = response["kpis"]
+        restricted_view = bool(self_service) or (
+            has_dashboard_access and not _request_is_admin(hass, request)
+        )
 
         try:
             updater = root.get("hacs_auto_updater")
@@ -4256,7 +4322,7 @@ class AkuvoxUIView(HomeAssistantView):
                 has_dashboard_access=has_dashboard_access,
                 impersonation=impersonation,
             )
-            restricted_view = bool(self_service) or (
+            restricted_view = restricted_view or bool(self_service) or (
                 has_dashboard_access
                 and (
                     not _request_is_admin(hass, request)
@@ -4587,7 +4653,24 @@ class AkuvoxUIView(HomeAssistantView):
 
         except Exception as err:
             _LOGGER.debug("Failed to build Akuvox state payload: %s", err)
+            impersonation = response.get("impersonation") or {}
+            restricted_view = restricted_view or (
+                has_dashboard_access
+                and bool(impersonation.get("active"))
+                and not bool(impersonation.get("is_admin"))
+            )
+            if restricted_view:
+                _redact_restricted_dashboard_response(response)
 
+        try:
+            response["guest_controls"] = _dashboard_guest_controls(
+                hass,
+                request,
+                root if isinstance(root, dict) else {},
+                self_service,
+            )
+        except Exception:
+            response["guest_controls"] = []
         return web.json_response(response)
 
 
@@ -4771,8 +4854,44 @@ class AkuvoxUIAction(AkuvoxUIView):
                     return err("self-service users can only edit their own profile", code=403)
                 payload = dict(payload)
                 payload["id"] = self_user_id
+            elif action == "dashboard_guest_action":
+                pass
             else:
                 return err("action is unavailable for self-service users", code=403)
+
+        if action == "dashboard_guest_action":
+            action_id = str(payload.get("action_id") or "")
+            guest_settings = _guest_settings(root)
+            config = sanitize_guest_action_config(
+                guest_settings.data["guest_actions"].get(action_id)
+            ) if guest_settings else None
+            if not config or not isinstance(root.get(config["entry_id"]), dict):
+                return err("control is not configured", code=404)
+            if self_service:
+                actor_id = str(self_service.get("user_id") or "")
+                guest_user = guest_settings.data["guest_users"].get(actor_id, {})
+                profile = root.get("users_store").get(actor_id, {}) if root.get("users_store") else {}
+                if (
+                    not isinstance(guest_user, dict)
+                    or not guest_user.get("enabled")
+                    or action_id not in normalize_guest_grants(guest_user.get("actions"))
+                    or not _guest_user_is_active(profile)
+                ):
+                    return err("control is not permitted for this user", code=403)
+                actor_name = str(profile.get("name") or self_service.get("ha_user_name") or actor_id)
+            else:
+                if not _request_is_admin(hass, request):
+                    return err("administrator access required", code=403)
+                actor_id, actor_name = _request_actor_identity(hass, request, ctx)
+                actor_name = actor_name or actor_id or "HA Administrator"
+            try:
+                await _execute_configured_guest_action(
+                    hass, root, config=config, user_id=actor_id, user_name=actor_name, context=ctx,
+                )
+                return web.json_response({"ok": True})
+            except Exception as action_err:
+                _LOGGER.debug("Dashboard control failed (%s): %s", action_id, action_err)
+                return err("control could not be completed", code=502)
 
         if action == "call_service":
             service = str(payload.get("service") or "").strip()
@@ -5739,6 +5858,27 @@ class AkuvoxUISettings(HomeAssistantView):
             registry_users,
             can_manage=_request_is_admin(hass, request),
         )
+        guest_settings = _guest_settings(root)
+        guest_configuration = {"users": {}, "actions": {}, "cameras": []}
+        if guest_settings:
+            guest_configuration["users"] = {
+                str(user_id): {
+                    "enabled": bool(value.get("enabled")),
+                    "actions": sorted(normalize_guest_grants(value.get("actions"))),
+                }
+                for user_id, value in guest_settings.data["guest_users"].items()
+                if isinstance(value, dict)
+            }
+            guest_configuration["actions"] = {
+                action: sanitize_guest_action_config(value)
+                for action, value in guest_settings.data["guest_actions"].items()
+                if action in ALLOWED_GUEST_ACTIONS and sanitize_guest_action_config(value)
+            }
+            guest_configuration["cameras"] = [
+                {"camera_id": camera_id, "entry_id": value.get("entry_id"), "remote_ip": value.get("remote_ip", "")}
+                for camera_id, value in guest_settings.data["anpr_cameras"].items()
+                if isinstance(value, dict) and value.get("enabled")
+            ]
 
         return web.json_response(
             {
@@ -5773,6 +5913,7 @@ class AkuvoxUISettings(HomeAssistantView):
                 "dashboard_access": dashboard_access,
                 "event_visibility": event_visibility,
                 "impersonation": impersonation,
+                "guest_configuration": guest_configuration,
             }
         )
 
@@ -7830,6 +7971,600 @@ class AkuvoxUIRemoteEnrol(HomeAssistantView):
         return web.json_response({"ok": True, "enrol_url": enrol_url, "name": display_name})
 
 
+def _guest_settings(root: Dict[str, Any]) -> Optional[Any]:
+    settings = root.get("settings_store") if isinstance(root, dict) else None
+    if not settings or not isinstance(getattr(settings, "data", None), dict):
+        return None
+    data = settings.data
+    users = data.get("guest_users")
+    actions = data.get("guest_actions")
+    cameras = data.get("anpr_cameras")
+    data["guest_users"] = users if isinstance(users, dict) else {}
+    data["guest_actions"] = actions if isinstance(actions, dict) else {}
+    data["anpr_cameras"] = cameras if isinstance(cameras, dict) else {}
+    return settings
+
+
+async def _save_guest_settings(settings: Any) -> None:
+    save = getattr(settings, "async_save", None)
+    if callable(save):
+        await save()
+
+
+def _guest_session_store(root: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    sessions = root.setdefault("guest_sessions", {})
+    if not isinstance(sessions, dict):
+        sessions = {}
+        root["guest_sessions"] = sessions
+    return sessions
+
+
+def _invalidate_guest_sessions(root: Dict[str, Any], user_id: str) -> None:
+    sessions = _guest_session_store(root)
+    for key, session in list(sessions.items()):
+        if isinstance(session, dict) and str(session.get("user_id") or "") == user_id:
+            sessions.pop(key, None)
+
+
+def _hikvision_digest_challenge(root: Dict[str, Any], camera_id: str, remote_ip: str) -> web.Response:
+    nonces = root.setdefault("anpr_nonces", {})
+    if not isinstance(nonces, dict):
+        nonces = {}
+        root["anpr_nonces"] = nonces
+    now = time.time()
+    nonces = {key: value for key, value in nonces.items() if value.get("expires_at", 0) > now}
+    if len(nonces) >= 512:
+        nonces = dict(list(nonces.items())[-511:])
+    nonce = secrets.token_hex(24)
+    nonces[nonce] = {"camera_id": camera_id, "remote_ip": remote_ip, "expires_at": now + 300, "nonce_count": 0}
+    root["anpr_nonces"] = nonces
+    response = web.Response(
+        status=401,
+        text="Digest authentication required",
+        headers={
+            "WWW-Authenticate": f'Digest realm="Akuvox ANPR", nonce="{nonce}", qop="auth", algorithm=MD5',
+            "Cache-Control": "no-store",
+        },
+    )
+    return response
+
+
+def _guest_action_response(actions: Set[str]) -> Dict[str, Any]:
+    return {
+        "ok": True,
+        "actions": [
+            {"id": action, "label": GUEST_ACTION_LABELS[action]}
+            for action in sorted(actions)
+        ],
+    }
+
+
+def _guest_user_is_active(profile: Any) -> bool:
+    if not isinstance(profile, dict) or not profile:
+        return False
+    if str(profile.get("status") or "active").strip().lower() != "active":
+        return False
+    today = dt_util.now().date()
+    start = _parse_access_date(profile.get("access_start"))
+    end = _parse_access_date(profile.get("access_end"))
+    return not (start and start > today) and not (end and end < today)
+
+
+async def _record_guest_action(
+    hass: HomeAssistant,
+    root: Dict[str, Any],
+    *,
+    entry_id: str,
+    user_id: str,
+    user_name: str,
+    action: str,
+) -> None:
+    bucket = root.get(entry_id) if entry_id else None
+    coord = bucket.get("coordinator") if isinstance(bucket, dict) else None
+    if not coord:
+        raise RuntimeError("configured Akuvox device is unavailable")
+    now = dt_util.now().replace(microsecond=0)
+    label = GUEST_ACTION_LABELS[action]
+    title = f"{user_name} {label}"
+    event = {
+        "_source": "guest_control",
+        "_category": "access",
+        "_device": _best_name(coord, bucket),
+        "_device_id": entry_id,
+        "_key": f"guest-control:{entry_id}:{user_id}:{action}:{now.timestamp()}",
+        "entry_id": entry_id,
+        "timestamp": now.isoformat(),
+        "DateTime": now.isoformat(),
+        "Date": now.date().isoformat(),
+        "Time": now.strftime("%H:%M:%S"),
+        "Device": _best_name(coord, bucket),
+        "Event": title,
+        "Description": title,
+        "Type": "Third-party control",
+        "AccessMethod": "Guest link",
+        "AccessType": "Home Assistant",
+        "Result": "Access Granted",
+        "AccessResult": "Access Granted",
+        "Status": "Access Granted",
+        "UserID": user_id,
+        "User": user_name,
+        "UserName": user_name,
+        "Name": user_name,
+        "TriggeredBy": user_name,
+    }
+    _ingest_history_event(hass, event)
+    await coord.async_handle_manual_event(dict(event))
+
+
+async def _execute_configured_guest_action(
+    hass: HomeAssistant,
+    root: Dict[str, Any],
+    *,
+    config: Dict[str, str],
+    user_id: str,
+    user_name: str,
+    context: Any = None,
+) -> Dict[str, Any]:
+    action = config["action"]
+    if config["mode"] == "akuvox":
+        return await async_open_gate(
+            hass, root, entry_id=config["entry_id"], relay_number=config["relay"],
+            triggered_by_id=user_id, triggered_by_name=user_name,
+            event_label=f"{user_name} {GUEST_ACTION_LABELS[action]}",
+        )
+    domain, service_name = config["service"].split(".", 1)
+    await hass.services.async_call(
+        domain,
+        service_name,
+        {"entity_id": config["entity_id"]},
+        blocking=True,
+        context=context,
+    )
+    await _record_guest_action(
+        hass, root, entry_id=config["entry_id"],
+        user_id=user_id, user_name=user_name, action=action,
+    )
+    return {"ok": True, "entry_id": config["entry_id"]}
+
+
+def _dashboard_guest_controls(
+    hass: HomeAssistant,
+    request: web.Request,
+    root: Dict[str, Any],
+    self_service: Optional[Dict[str, Any]],
+) -> List[Dict[str, str]]:
+    settings = _guest_settings(root)
+    if not settings:
+        return []
+    if _request_is_admin(hass, request):
+        allowed = set(settings.data["guest_actions"])
+    elif self_service:
+        user_id = str(self_service.get("user_id") or "")
+        guest_user = settings.data["guest_users"].get(user_id, {})
+        profile = root.get("users_store").get(user_id, {}) if root.get("users_store") else {}
+        if not isinstance(guest_user, dict) or not guest_user.get("enabled") or not _guest_user_is_active(profile):
+            return []
+        allowed = normalize_guest_grants(guest_user.get("actions"))
+    else:
+        return []
+    return [
+        {"id": action, "label": GUEST_ACTION_LABELS[action]}
+        for action in sorted(allowed)
+        if action in settings.data["guest_actions"]
+        and sanitize_guest_action_config(settings.data["guest_actions"].get(action))
+    ]
+
+
+def _anpr_user_is_allowed_for_device(
+    profile: Dict[str, Any], root: Dict[str, Any], entry_id: str, settings: Any
+) -> bool:
+    if not _guest_user_is_active(profile) or _normalize_boolish(profile.get("paused")) is True:
+        return False
+    if str(profile.get("schedule_id") or "").strip() == "1002" or str(
+        profile.get("schedule_name") or ""
+    ).strip().lower() == "no access":
+        return False
+    try:
+        credential_prompts = settings.get_credential_prompts()
+    except Exception:
+        credential_prompts = {}
+    if not isinstance(credential_prompts, dict) or not credential_prompts.get("anpr"):
+        return False
+    bucket = root.get(entry_id)
+    if not isinstance(bucket, dict):
+        return False
+    opts = bucket.get("options") or {}
+    if not isinstance(opts, dict) or not opts.get("participate_in_sync", True):
+        return False
+    if not _groups_overlap(profile.get("groups"), opts.get("sync_groups") or ["Default"]):
+        return False
+    schedule_store = root.get("schedules_store")
+    try:
+        schedules = schedule_store.all() if schedule_store else {}
+    except Exception:
+        schedules = {}
+    return access_schedule_is_active(profile, schedules, dt_util.now())
+
+
+class AkuvoxGuestPage(HomeAssistantView):
+    """Small public page for scoped third-party controls."""
+
+    url = "/akuvox-ac/guest"
+    name = "akuvox_ac:guest_page"
+    requires_auth = False
+
+    async def get(self, request: web.Request):
+        page = STATIC_ROOT / "guest_access.html"
+        if not page.is_file():
+            raise web.HTTPNotFound()
+        response = web.FileResponse(page)
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+        return response
+
+
+class AkuvoxGuestAdmin(HomeAssistantView):
+    """Admin-only provisioning for per-person guest links and camera webhooks."""
+
+    url = "/api/akuvox_ac/guest-admin"
+    name = "api:akuvox_ac:guest_admin"
+    requires_auth = False
+
+    async def post(self, request: web.Request):
+        hass: HomeAssistant = request.app["hass"]
+        origin = request.headers.get("Origin")
+        if origin and origin != f"{request.scheme}://{request.host}":
+            return web.json_response({"ok": False, "error": "request origin rejected"}, status=403)
+        if not _request_can_manage_dashboard_access(request, hass):
+            return web.json_response({"ok": False, "error": "administrator access required"}, status=403)
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = {}
+        if not isinstance(payload, dict):
+            return web.json_response({"ok": False, "error": "invalid request"}, status=400)
+        root = hass.data.get(DOMAIN, {}) or {}
+        settings = _guest_settings(root)
+        users_store = root.get("users_store")
+        if not settings or not users_store:
+            return web.json_response({"ok": False, "error": "integration is not ready"}, status=503)
+        op = str(payload.get("operation") or "").strip()
+        users = settings.data["guest_users"]
+        if op in {"create_link", "set_grants", "revoke_link"}:
+            user_id = normalize_user_id(payload.get("user_id"))
+            profile = users_store.get(user_id, {}) if user_id else {}
+            if not user_id or not isinstance(profile, dict) or not profile:
+                return web.json_response({"ok": False, "error": "known user id required"}, status=400)
+            if op == "set_grants":
+                existing = users.get(user_id, {})
+                existing = existing if isinstance(existing, dict) else {}
+                existing["actions"] = sorted(normalize_guest_grants(payload.get("actions")))
+                existing["enabled"] = bool(existing.get("secret_hash"))
+                users[user_id] = existing
+                _invalidate_guest_sessions(root, user_id)
+                await _save_guest_settings(settings)
+                return web.json_response({"ok": True})
+            if op == "revoke_link":
+                users.pop(user_id, None)
+                _invalidate_guest_sessions(root, user_id)
+                await _save_guest_settings(settings)
+                return web.json_response({"ok": True})
+            secret = new_guest_secret()
+            existing = users.get(user_id, {})
+            existing = existing if isinstance(existing, dict) else {}
+            existing.update({"secret_hash": hash_guest_secret(secret), "enabled": True})
+            existing["actions"] = sorted(normalize_guest_grants(payload.get("actions", existing.get("actions", []))))
+            users[user_id] = existing
+            _invalidate_guest_sessions(root, user_id)
+            await _save_guest_settings(settings)
+            return web.json_response({"ok": True, "url": f"/akuvox-ac/guest#{secret}"})
+
+        if op == "set_action_config":
+            config = sanitize_guest_action_config(payload.get("config"))
+            if not config or not isinstance(root.get(config["entry_id"]), dict):
+                return web.json_response({"ok": False, "error": "invalid action configuration"}, status=400)
+            settings.data["guest_actions"][config["action"]] = config
+            await _save_guest_settings(settings)
+            return web.json_response({"ok": True})
+
+        if op == "remove_action_config":
+            action = str(payload.get("action") or "")
+            if action not in ALLOWED_GUEST_ACTIONS:
+                return web.json_response({"ok": False, "error": "unknown action"}, status=400)
+            settings.data["guest_actions"].pop(action, None)
+            await _save_guest_settings(settings)
+            return web.json_response({"ok": True})
+
+        if op == "create_camera":
+            camera_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(payload.get("camera_id") or ""))[:48]
+            entry_id = str(payload.get("entry_id") or "").strip()
+            if not camera_id or not entry_id or not isinstance(root.get(entry_id), dict):
+                return web.json_response({"ok": False, "error": "valid camera id and Akuvox device required"}, status=400)
+            try:
+                remote_ip = normalize_ip_address(payload.get("remote_ip"))
+            except ValueError:
+                return web.json_response({"ok": False, "error": "camera IP address is invalid"}, status=400)
+            username = "ak_" + secrets.token_hex(6)
+            password = secrets.token_urlsafe(16)
+            realm = "Akuvox ANPR"
+            settings.data["anpr_cameras"][camera_id] = {
+                "username": username,
+                "digest_ha1": hikvision_digest_ha1(username, realm, password),
+                "realm": realm,
+                "entry_id": entry_id,
+                "enabled": True,
+                "remote_ip": remote_ip,
+            }
+            await _save_guest_settings(settings)
+            return web.json_response({"ok": True, "webhook_path": f"/api/akuvox_ac/anpr/{camera_id}", "authentication_method": "MD5digest", "username": username, "password": password})
+
+        if op == "revoke_camera":
+            camera_id = str(payload.get("camera_id") or "")
+            settings.data["anpr_cameras"].pop(camera_id, None)
+            await _save_guest_settings(settings)
+            return web.json_response({"ok": True})
+        return web.json_response({"ok": False, "error": "unknown operation"}, status=400)
+
+
+class AkuvoxGuestSession(HomeAssistantView):
+    """Exchange a fragment-only guest secret for a short-lived cookie."""
+
+    url = "/api/akuvox_ac/guest/session"
+    name = "api:akuvox_ac:guest_session"
+    requires_auth = False
+
+    async def get(self, request: web.Request):
+        if not request.secure:
+            return web.json_response({"ok": False, "error": "guest access requires HTTPS"}, status=403)
+        hass: HomeAssistant = request.app["hass"]
+        root = hass.data.get(DOMAIN, {}) or {}
+        settings = _guest_settings(root)
+        raw_session = request.cookies.get("akuvox_guest_session", "")
+        session = _guest_session_store(root).get(hash_guest_secret(raw_session)) if raw_session else None
+        if not settings or not isinstance(session, dict) or session.get("expires_at", 0) <= time.time():
+            return web.json_response({"ok": False, "error": "guest session expired"}, status=401)
+        grants = normalize_guest_grants(session.get("actions"))
+        current_user = settings.data["guest_users"].get(str(session.get("user_id") or ""), {})
+        if not isinstance(current_user, dict) or not current_user.get("enabled"):
+            return web.json_response({"ok": False, "error": "guest link revoked"}, status=401)
+        grants &= normalize_guest_grants(current_user.get("actions"))
+        grants = {item for item in grants if item in settings.data["guest_actions"]}
+        response = web.json_response(_guest_action_response(grants))
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
+    async def post(self, request: web.Request):
+        if not request.secure:
+            return web.json_response({"ok": False, "error": "guest access requires HTTPS"}, status=403)
+        root = request.app["hass"].data.setdefault(DOMAIN, {})
+        now = time.time()
+        remote = str(request.remote or "unknown")
+        attempts = root.setdefault("guest_auth_attempts", {})
+        if not isinstance(attempts, dict):
+            attempts = {}
+            root["guest_auth_attempts"] = attempts
+        attempts = {
+            ip: [stamp for stamp in stamps if now - stamp < 60]
+            for ip, stamps in attempts.items()
+            if isinstance(stamps, list) and any(now - stamp < 60 for stamp in stamps)
+        }
+        if len(attempts) >= 512 and remote not in attempts:
+            oldest_ip = min(attempts, key=lambda ip: max(attempts[ip], default=0))
+            attempts.pop(oldest_ip, None)
+        recent = [stamp for stamp in attempts.get(remote, []) if now - stamp < 60]
+        if len(recent) >= 10:
+            return web.json_response({"ok": False, "error": "too many attempts"}, status=429)
+        recent.append(now)
+        attempts[remote] = recent
+        root["guest_auth_attempts"] = attempts
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = {}
+        secret = str(payload.get("secret") or "") if isinstance(payload, dict) else ""
+        hass: HomeAssistant = request.app["hass"]
+        root = hass.data.get(DOMAIN, {}) or {}
+        settings = _guest_settings(root)
+        if not settings or not secret:
+            return web.json_response({"ok": False, "error": "invalid guest link"}, status=401)
+        match = next(
+            (
+                (user_id, value)
+                for user_id, value in settings.data["guest_users"].items()
+                if isinstance(value, dict) and value.get("enabled") and verify_guest_secret(secret, str(value.get("secret_hash") or ""))
+            ),
+            None,
+        )
+        if not match:
+            return web.json_response({"ok": False, "error": "invalid guest link"}, status=401)
+        user_id, guest = match
+        configured = settings.data["guest_actions"]
+        grants = normalize_guest_grants(guest.get("actions"))
+        grants = {item for item in grants if item in configured and sanitize_guest_action_config(configured.get(item))}
+        if not grants:
+            return web.json_response({"ok": False, "error": "no controls are enabled for this link"}, status=403)
+        raw_session = new_guest_secret()
+        session_hash = hash_guest_secret(raw_session)
+        sessions = _guest_session_store(root)
+        sessions = {
+            key: value for key, value in sessions.items()
+            if isinstance(value, dict) and value.get("expires_at", 0) > time.time()
+        }
+        if len(sessions) >= 512:
+            return web.json_response({"ok": False, "error": "too many active sessions"}, status=503)
+        sessions[session_hash] = {
+            "user_id": user_id,
+            "expires_at": time.time() + 1800,
+            "actions": sorted(grants),
+            "last_actions": [],
+        }
+        root["guest_sessions"] = sessions
+        response = web.json_response(_guest_action_response(grants))
+        response.set_cookie(
+            "akuvox_guest_session",
+            raw_session,
+            max_age=1800,
+            httponly=True,
+            secure=True,
+            samesite="Strict",
+            path="/api/akuvox_ac/guest",
+        )
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
+
+class AkuvoxGuestAction(HomeAssistantView):
+    """Execute only an explicitly granted and admin-configured guest action."""
+
+    url = "/api/akuvox_ac/guest/action"
+    name = "api:akuvox_ac:guest_action"
+    requires_auth = False
+
+    async def post(self, request: web.Request):
+        if not request.secure or request.content_type != "application/json":
+            return web.json_response({"ok": False, "error": "secure JSON request required"}, status=403)
+        origin = request.headers.get("Origin", "")
+        expected_origin = f"{request.scheme}://{request.host}"
+        if origin != expected_origin:
+            return web.json_response({"ok": False, "error": "request origin rejected"}, status=403)
+        hass: HomeAssistant = request.app["hass"]
+        root = hass.data.get(DOMAIN, {}) or {}
+        settings = _guest_settings(root)
+        raw_session = request.cookies.get("akuvox_guest_session", "")
+        session = _guest_session_store(root).get(hash_guest_secret(raw_session)) if raw_session else None
+        if not settings or not isinstance(session, dict) or session.get("expires_at", 0) <= time.time():
+            return web.json_response({"ok": False, "error": "guest session expired"}, status=401)
+        previous = [stamp for stamp in session.get("last_actions", []) if time.time() - stamp < 60]
+        if len(previous) >= 10:
+            return web.json_response({"ok": False, "error": "too many requests"}, status=429)
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = {}
+        action = str(payload.get("action") or "") if isinstance(payload, dict) else ""
+        allowed = normalize_guest_grants(session.get("actions"))
+        current_guest = settings.data["guest_users"].get(str(session.get("user_id") or ""), {})
+        allowed &= normalize_guest_grants(current_guest.get("actions")) if isinstance(current_guest, dict) and current_guest.get("enabled") else set()
+        config = sanitize_guest_action_config(settings.data["guest_actions"].get(action))
+        if action not in allowed or not config:
+            return web.json_response({"ok": False, "error": "action is not permitted"}, status=403)
+        user_id = str(session.get("user_id") or "")
+        profile = root.get("users_store").get(user_id, {}) if root.get("users_store") else {}
+        if not _guest_user_is_active(profile):
+            return web.json_response({"ok": False, "error": "user access is disabled"}, status=403)
+        user_name = str(profile.get("name") or user_id)
+        try:
+            await _execute_configured_guest_action(
+                hass, root, config=config, user_id=user_id,
+                user_name=user_name, context=request.get("context"),
+            )
+        except Exception as err:
+            _LOGGER.debug("Guest action failed (%s): %s", action, err)
+            return web.json_response({"ok": False, "error": "action could not be completed"}, status=502)
+        previous.append(time.time())
+        session["last_actions"] = previous
+        return web.json_response({"ok": True})
+
+
+class AkuvoxHikvisionANPR(HomeAssistantView):
+    """Receive Hikvision ISAPI HTTP-host ANPR notifications (XML or JSON)."""
+
+    url = "/api/akuvox_ac/anpr/{camera_id}"
+    name = "api:akuvox_ac:hikvision_anpr"
+    requires_auth = False
+
+    async def post(self, request: web.Request, camera_id: str):
+        hass: HomeAssistant = request.app["hass"]
+        root = hass.data.get(DOMAIN, {}) or {}
+        settings = _guest_settings(root)
+        camera = settings.data["anpr_cameras"].get(camera_id) if settings else None
+        if not isinstance(camera, dict) or not camera.get("enabled"):
+            return web.json_response({"ok": False}, status=404)
+        authorization = request.headers.get("Authorization", "")
+        remote_ip = str(camera.get("remote_ip") or "").strip()
+        if not request.secure and not remote_ip:
+            return web.json_response({"ok": False, "error": "HTTP camera requests require a source IP allowlist"}, status=403)
+        if remote_ip and request.remote != remote_ip:
+            return web.json_response({"ok": False}, status=403)
+        digest_fields = hikvision_digest_fields(authorization)
+        nonce = digest_fields.get("nonce", "")
+        nonce_state = root.get("anpr_nonces", {}).get(nonce) if nonce else None
+        nonce_count = hikvision_digest_nonce_count(authorization)
+        try:
+            uri = request.rel_url.raw_path
+        except Exception:
+            uri = request.path
+        authenticated = bool(
+            isinstance(nonce_state, dict)
+            and nonce_state.get("camera_id") == camera_id
+            and nonce_state.get("remote_ip") == str(request.remote or "")
+            and nonce_state.get("expires_at", 0) > time.time()
+            and nonce_count is not None
+            and nonce_count > nonce_state.get("nonce_count", 0)
+            and verify_hikvision_digest(
+                authorization,
+                method=str(request.method),
+                uri=uri,
+                username=str(camera.get("username") or ""),
+                realm=str(camera.get("realm") or "Akuvox ANPR"),
+                ha1=str(camera.get("digest_ha1") or ""),
+                nonce=nonce,
+            )
+        )
+        if not authenticated:
+            return _hikvision_digest_challenge(root, camera_id, str(request.remote or ""))
+        nonce_state["nonce_count"] = nonce_count
+        try:
+            if request.content_length is not None and request.content_length > MAX_HIKVISION_BODY:
+                return web.json_response({"ok": False}, status=413)
+            body = await request.content.read(MAX_HIKVISION_BODY + 1)
+        except Exception:
+            return web.json_response({"ok": False}, status=400)
+        if len(body) > MAX_HIKVISION_BODY:
+            return web.json_response({"ok": False}, status=413)
+        parsed = parse_hikvision_notification(body)
+        if not parsed:
+            return web.json_response({"ok": False}, status=400)
+        digest = hashlib.sha256(body).hexdigest()
+        seen = root.setdefault("anpr_seen_events", {})
+        seen = {key: stamp for key, stamp in seen.items() if time.time() - stamp < 30}
+        if digest in seen:
+            return web.json_response({"ok": True, "duplicate": True})
+        users_store = root.get("users_store")
+        plate_match = None
+        if users_store:
+            for user_id, profile in (users_store.all() or {}).items():
+                if not isinstance(profile, dict) or not _anpr_user_is_allowed_for_device(
+                    profile, root, str(camera.get("entry_id") or ""), settings
+                ):
+                    continue
+                if parsed["license_plate"] in {
+                    normalize_license_plate(item)
+                    for item in _extract_license_plates(profile)
+                }:
+                    plate_match = (str(user_id), profile)
+                    break
+        if not plate_match:
+            return web.json_response({"ok": True, "matched": False})
+        user_id, profile = plate_match
+        try:
+            result = await async_open_gate(
+                hass, root, entry_id=camera.get("entry_id"),
+                triggered_by_id=user_id, triggered_by_name=str(profile.get("name") or user_id),
+                event_label=f"ANPR access granted to {profile.get('name') or user_id}",
+            )
+        except Exception as err:
+            _LOGGER.debug("Hikvision ANPR action failed: %s", err)
+            return web.json_response({"ok": False, "error": "Akuvox relay unavailable"}, status=502)
+        seen[digest] = time.time()
+        root["anpr_seen_events"] = seen
+        return web.json_response({"ok": True, "matched": True, "entry_id": result.get("entry_id")})
+
+
 # ========================= REGISTER =========================
 def register_ui(hass: HomeAssistant) -> None:
     hass.http.register_view(AkuvoxStaticAssets())
@@ -7849,3 +8584,8 @@ def register_ui(hass: HomeAssistant) -> None:
     hass.http.register_view(AkuvoxUIUploadFace())
     hass.http.register_view(AkuvoxInboundCallWebhook())
     hass.http.register_view(AkuvoxUIRemoteEnrol())
+    hass.http.register_view(AkuvoxGuestPage())
+    hass.http.register_view(AkuvoxGuestAdmin())
+    hass.http.register_view(AkuvoxGuestSession())
+    hass.http.register_view(AkuvoxGuestAction())
+    hass.http.register_view(AkuvoxHikvisionANPR())

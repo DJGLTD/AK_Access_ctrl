@@ -1,0 +1,310 @@
+"""Helpers for scoped guest controls and Hikvision ANPR notifications."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import ipaddress
+import json
+import re
+import secrets
+import xml.etree.ElementTree as ET
+from datetime import date, datetime
+from typing import Any, Dict, Iterable, Optional, Set
+
+ALLOWED_GUEST_ACTIONS = frozenset(
+    {
+        "gate_open",
+        "gate_hold_open",
+        "pedestrian_open",
+        "gate_close",
+        "external_lights_on",
+        "external_lights_off",
+    }
+)
+
+GUEST_ACTION_LABELS = {
+    "gate_open": "opened the gate",
+    "gate_hold_open": "held the gate open",
+    "pedestrian_open": "opened the pedestrian gate",
+    "gate_close": "closed the gate",
+    "external_lights_on": "turned the external lights on",
+    "external_lights_off": "turned the external lights off",
+}
+
+MAX_HIKVISION_BODY = 5_242_880
+_PLATE_RE = re.compile(r"[^A-Z0-9]")
+
+
+def new_guest_secret() -> str:
+    """Return a high-entropy bearer secret for a user-scoped guest link."""
+    return secrets.token_urlsafe(32)
+
+
+def hash_guest_secret(secret: str) -> str:
+    """Hash guest bearer secrets before they are persisted."""
+    return hashlib.sha256(str(secret).encode("utf-8")).hexdigest()
+
+
+def verify_guest_secret(secret: str, expected_hash: str) -> bool:
+    """Compare a submitted secret without leaking timing information."""
+    if not secret or not expected_hash:
+        return False
+    return hmac.compare_digest(hash_guest_secret(secret), str(expected_hash))
+
+
+def _md5_hex(value: str) -> str:
+    return hashlib.md5(value.encode("utf-8"), usedforsecurity=False).hexdigest()
+
+
+def hikvision_digest_ha1(username: str, realm: str, password: str) -> str:
+    """Precompute the HA1 value used by Hikvision's documented MD5 digest mode."""
+    return _md5_hex(f"{username}:{realm}:{password}")
+
+
+def hikvision_digest_fields(authorization: str) -> Dict[str, str]:
+    """Parse the conservative, quoted/unquoted fields used by camera Digest auth."""
+    if not authorization.lower().startswith("digest "):
+        return {}
+    return {
+        key.lower(): value.strip().strip('"')
+        for key, value in re.findall(
+            r'([A-Za-z]+)\s*=\s*("[^"\r\n]*"|[^,\s]+)', authorization[7:]
+        )
+    }
+
+
+def verify_hikvision_digest(
+    authorization: str,
+    *,
+    method: str,
+    uri: str,
+    username: str,
+    realm: str,
+    ha1: str,
+    nonce: str,
+) -> bool:
+    """Validate an RFC 2617 MD5/qop=auth request from an HTTP-host camera."""
+    if not authorization.lower().startswith("digest "):
+        return False
+    fields = hikvision_digest_fields(authorization)
+    if (
+        fields.get("username") != username
+        or fields.get("realm") != realm
+        or fields.get("nonce") != nonce
+        or fields.get("uri") != uri
+        or fields.get("qop", "auth").lower() != "auth"
+        or fields.get("algorithm", "MD5").upper() not in {"MD5", "MD5-SESS"}
+    ):
+        return False
+    ha2 = _md5_hex(f"{method}:{uri}")
+    qop = fields.get("qop", "auth")
+    if fields.get("algorithm", "MD5").upper() == "MD5-SESS":
+        cnonce = fields.get("cnonce", "")
+        if not cnonce:
+            return False
+        ha1 = _md5_hex(f"{ha1}:{nonce}:{cnonce}")
+    if qop:
+        expected = _md5_hex(
+            f"{ha1}:{nonce}:{fields.get('nc', '')}:{fields.get('cnonce', '')}:{qop}:{ha2}"
+        )
+    else:
+        expected = _md5_hex(f"{ha1}:{nonce}:{ha2}")
+    return hmac.compare_digest(expected, fields.get("response", ""))
+
+
+def hikvision_digest_nonce_count(authorization: str) -> Optional[int]:
+    """Read the monotonic Digest nonce count used to reject request replays."""
+    if not authorization.lower().startswith("digest "):
+        return None
+    fields = hikvision_digest_fields(authorization)
+    count = fields.get("nc", "")
+    if not re.fullmatch(r"[0-9a-fA-F]{8}", count):
+        return None
+    return int(count, 16)
+
+
+def normalize_guest_grants(actions: Any) -> Set[str]:
+    """Keep only explicit, supported action grants."""
+    if not isinstance(actions, (list, tuple, set, frozenset)):
+        return set()
+    return {str(action).strip() for action in actions if str(action).strip() in ALLOWED_GUEST_ACTIONS}
+
+
+def normalize_license_plate(value: Any) -> str:
+    """Normalize plate text for matching across camera formatting variants."""
+    return _PLATE_RE.sub("", str(value or "").upper())
+
+
+def sanitize_guest_action_config(value: Any) -> Optional[Dict[str, str]]:
+    """Validate a configured HA service target against a narrow allowlist."""
+    if not isinstance(value, dict):
+        return None
+    action = str(value.get("action") or "").strip()
+    if action not in ALLOWED_GUEST_ACTIONS:
+        return None
+    mode = str(value.get("mode") or "service").strip().lower()
+    if mode == "akuvox" and action in {"gate_open", "pedestrian_open"}:
+        entry_id = str(value.get("entry_id") or "").strip()
+        relay = str(value.get("relay") or "").strip()
+        if entry_id and relay in {"1", "2"}:
+            return {"action": action, "mode": mode, "entry_id": entry_id, "relay": relay}
+        return None
+    if mode != "service":
+        return None
+    service = str(value.get("service") or "").strip().lower()
+    entity_id = str(value.get("entity_id") or "").strip().lower()
+    domain, separator, service_name = service.partition(".")
+    if not separator or not re.fullmatch(r"[a-z_]+", domain) or not re.fullmatch(r"[a-z_]+", service_name):
+        return None
+    if not re.fullmatch(r"[a-z_]+\.[a-z0-9_]+", entity_id):
+        return None
+    entry_id = str(value.get("entry_id") or "").strip()
+    if not entry_id:
+        return None
+    allowed = {
+        "gate_open": {"switch.turn_on", "cover.open_cover", "automation.trigger", "script.turn_on"},
+        "gate_hold_open": {"switch.turn_on", "automation.trigger", "script.turn_on"},
+        "pedestrian_open": {"switch.turn_on", "cover.open_cover", "automation.trigger", "script.turn_on"},
+        "gate_close": {"switch.turn_off", "cover.close_cover", "automation.trigger", "script.turn_on"},
+        "external_lights_on": {"light.turn_on", "switch.turn_on", "automation.trigger", "script.turn_on"},
+        "external_lights_off": {"light.turn_off", "switch.turn_off", "automation.trigger", "script.turn_on"},
+    }
+    if service not in allowed[action] or domain not in {"switch", "cover", "automation", "script", "light"}:
+        return None
+    if domain != "automation" and entity_id.split(".", 1)[0] != domain:
+        return None
+    return {"action": action, "mode": mode, "service": service, "entity_id": entity_id, "entry_id": entry_id}
+
+
+def _flatten_json(value: Any) -> Iterable[tuple[str, Any]]:
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield str(key).lower(), item
+            yield from _flatten_json(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _flatten_json(item)
+
+
+def parse_hikvision_notification(body: bytes) -> Optional[Dict[str, str]]:
+    """Parse common Hikvision ISAPI XML/JSON HTTP-host ANPR event payloads."""
+    if not isinstance(body, bytes) or not body or len(body) > MAX_HIKVISION_BODY:
+        return None
+    fields: list[tuple[str, str]] = []
+    try:
+        text = body.decode("utf-8-sig")
+        payload = json.loads(text)
+        if not isinstance(payload, (dict, list)):
+            return None
+        fields = [(key, str(value)) for key, value in _flatten_json(payload) if not isinstance(value, (dict, list))]
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        try:
+            if b"<!DOCTYPE" in body.upper() or b"<!ENTITY" in body.upper():
+                return None
+            match = re.search(
+                rb"(<(?:[\w.-]+:)?EventNotificationAlert\b[\s\S]*?</(?:[\w.-]+:)?EventNotificationAlert\s*>)",
+                body,
+            )
+            if not match:
+                return None
+            root = ET.fromstring(match.group(1))
+        except (ET.ParseError, ValueError):
+            return None
+        fields = [
+            (node.tag.rsplit("}", 1)[-1].lower(), (node.text or "").strip())
+            for node in root.iter()
+            if node.text and node.text.strip()
+        ]
+    values: Dict[str, list[str]] = {}
+    for key, value in fields:
+        values.setdefault(key.lower(), []).append(value.strip())
+    event_types = values.get("eventtype", []) + values.get("event_type", [])
+    if not any("anpr" in event_type.lower() for event_type in event_types):
+        return None
+    states = values.get("eventstate", []) + values.get("event_state", [])
+    if states and not any(state.lower() in {"active", "start", "occurred"} for state in states):
+        return None
+    plates = (
+        values.get("licenseplate", [])
+        + values.get("license_plate", [])
+        + values.get("platenumber", [])
+        + values.get("plate_number", [])
+        + values.get("plateno", [])
+    )
+    plate = next((normalize_license_plate(item) for item in plates if item.strip()), "")
+    if not 2 <= len(plate) <= 12:
+        return None
+    return {
+        "event_type": "anpr",
+        "event_state": (states[0].lower() if states else "active"),
+        "license_plate": plate,
+    }
+
+
+def normalize_ip_address(value: Any) -> str:
+    """Validate an optional camera source IP address."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    return str(ipaddress.ip_address(text))
+
+
+def access_schedule_is_active(profile: Any, schedules: Any, now: datetime) -> bool:
+    """Evaluate the assigned local access schedule without opening device access broadly."""
+    if not isinstance(profile, dict):
+        return False
+    schedule_id = str(profile.get("schedule_id") or "").strip()
+    name = str(profile.get("schedule_name") or "24/7 Access").strip()
+    lowered = name.lower()
+    if schedule_id == "1002" or lowered == "no access":
+        return False
+    if lowered in {"24/7 access", "24/7", "24x7", "always"}:
+        return True
+    if not isinstance(schedules, dict):
+        return False
+    spec = schedules.get(name)
+    if not isinstance(spec, dict):
+        return False
+    today = now.date()
+    start_date = _parse_schedule_date(spec.get("date_start"))
+    end_date = _parse_schedule_date(spec.get("date_end"))
+    if start_date and today < start_date:
+        return False
+    if end_date and today > end_date:
+        return False
+    days = {str(day).strip().lower()[:3] for day in (spec.get("days") or [])}
+    current_day = now.strftime("%a").lower()
+    previous_day = (now.date().toordinal() - 1)
+    previous_day_key = date.fromordinal(previous_day).strftime("%a").lower()
+    start_minute = _parse_schedule_minute(spec.get("start"))
+    end_minute = _parse_schedule_minute(spec.get("end"))
+    if start_minute is None or end_minute is None:
+        return False
+    current_minute = now.hour * 60 + now.minute
+    if start_minute <= end_minute:
+        return current_day in days and start_minute <= current_minute <= end_minute
+    return (current_day in days and current_minute >= start_minute) or (
+        previous_day_key in days and current_minute <= end_minute
+    )
+
+
+def _parse_schedule_date(value: Any) -> Optional[date]:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        return date.fromisoformat(text[:10])
+    except ValueError:
+        return None
+
+
+def _parse_schedule_minute(value: Any) -> Optional[int]:
+    text = str(value or "").strip()
+    match = re.fullmatch(r"(\d{1,2}):(\d{2})", text)
+    if not match:
+        return None
+    hour, minute = int(match.group(1)), int(match.group(2))
+    if hour > 23 or minute > 59:
+        return None
+    return hour * 60 + minute
