@@ -43,7 +43,112 @@ def test_parse_hikvision_isapi_anpr_xml_notification():
         "event_type": "anpr",
         "event_state": "active",
         "license_plate": "AB12CDE",
+        "plate_face": "",
+        "entrance_direction": "",
+        "timestamp": "",
     }
+
+
+def test_hikvision_direction_mapping_classifies_arrival_and_departure():
+    from custom_components.akuvox_ac.guest_access import resolve_anpr_event_direction
+
+    front = parse_hikvision_notification(
+        b'<EventNotificationAlert><eventType>ANPR</eventType><ANPR><licensePlate>AB12CDE</licensePlate>'
+        b'<pictureInfoList><pictureInfo><vehicleHead>forward</vehicleHead></pictureInfo></pictureInfoList>'
+        b'</ANPR></EventNotificationAlert>'
+    )
+    rear = {**(front or {}), "plate_face": "rear"}
+    assert resolve_anpr_event_direction(front or {}, {"front_is_arrival": True}) == "arrived"
+    assert resolve_anpr_event_direction(rear, {"front_is_arrival": True}) == "left"
+    assert resolve_anpr_event_direction(front or {}, {"front_is_arrival": False}) == "left"
+    assert resolve_anpr_event_direction(rear, {"front_is_arrival": False}) == "arrived"
+    rear_payload = parse_hikvision_notification(
+        b'<EventNotificationAlert><eventType>ANPR</eventType><ANPR><licensePlate>AB12CDE</licensePlate>'
+        b'<pictureInfoList><pictureInfo><vehicleHead>back</vehicleHead></pictureInfo></pictureInfoList>'
+        b'</ANPR></EventNotificationAlert>'
+    )
+    assert rear_payload["plate_face"] == "rear"
+
+
+def test_hikvision_event_timestamp_is_retained():
+    parsed = parse_hikvision_notification(
+        b'<EventNotificationAlert><eventType>ANPR</eventType><dateTime>2026-12-01T10:15:00+00:00</dateTime>'
+        b'<licensePlate>AB12CDE</licensePlate></EventNotificationAlert>'
+    )
+    assert parsed["timestamp"] == "2026-12-01T10:15:00+00:00"
+
+
+def test_hikvision_entry_direction_overrides_front_rear_mapping():
+    from custom_components.akuvox_ac.guest_access import resolve_anpr_event_direction
+
+    assert resolve_anpr_event_direction(
+        {"plate_face": "front", "entrance_direction": "leave"},
+        {"front_is_arrival": True},
+    ) == "left"
+
+
+def test_anpr_devices_serialize_for_dashboard_overview():
+    last_seen = http_module.dt_util.now().isoformat()
+    settings = SimpleNamespace(data={"anpr_cameras": {
+        "front-drive": {
+            "enabled": True, "display_name": "Front Drive", "manufacturer": "hikvision",
+                "entry_id": "gate-1", "remote_ip": "192.168.1.21", "last_seen": last_seen,
+            "front_is_arrival": True,
+        },
+    }})
+    devices = http_module._serialize_anpr_devices({"settings_store": settings})
+    assert devices == [{
+        "id": "anpr:front-drive", "type": "ANPR", "model": "Hikvision ANPR",
+        "name": "Front Drive", "ip": "192.168.1.21", "online": True,
+        "status": "online", "last_checked": last_seen,
+    }]
+    later = http_module.dt_util.now() + http_module.dt.timedelta(minutes=16)
+    stale = http_module._serialize_anpr_devices({"settings_store": settings}, now=later)
+    assert stale[0]["status"] == "awaiting_event"
+    assert stale[0]["online"] is False
+
+
+def test_camera_plate_mapping_can_be_updated_and_rejects_invalid_values(monkeypatch):
+    settings = SimpleNamespace(data={"guest_users": {}, "guest_actions": {}, "anpr_cameras": {
+        "drive": {"enabled": True, "front_is_arrival": True},
+    }})
+    settings.async_save = lambda: asyncio.sleep(0)
+    hass = SimpleNamespace(data={"akuvox_ac": {
+        "settings_store": settings,
+        "users_store": SimpleNamespace(get=lambda *_args, **_kwargs: {}),
+    }})
+
+    class Request:
+        app = {"hass": hass}
+        headers = {}
+        payload = {"operation": "set_camera_mapping", "camera_id": "drive", "front_is_arrival": False}
+
+        async def json(self):
+            return self.payload
+
+    monkeypatch.setattr(http_module, "_request_can_manage_dashboard_access", lambda *_: True)
+    response = asyncio.run(http_module.AkuvoxGuestAdmin().post(Request()))
+    assert response["args"][0] == {"ok": True}
+    assert settings.data["anpr_cameras"]["drive"]["front_is_arrival"] is False
+
+    Request.payload = {"operation": "set_camera_mapping", "camera_id": "drive", "front_is_arrival": "false"}
+    rejected = asyncio.run(http_module.AkuvoxGuestAdmin().post(Request()))
+    assert rejected["args"][0]["error"] == "plate direction mapping must be selected"
+
+
+def test_device_setup_ui_offers_intercom_keypad_and_hikvision_anpr():
+    root = Path(__file__).resolve().parents[1]
+    dashboard = (root / "www" / "index.html").read_text(encoding="utf-8")
+    for filename in ("settings.html", "settings-mob.html"):
+        settings = (root / "www" / filename).read_text(encoding="utf-8")
+        assert 'id="deviceSetupType"' in settings
+        assert '<option value="Intercom">Intercom</option>' in settings
+        assert '<option value="Keypad">Keypad</option>' in settings
+        assert '<option value="ANPR">ANPR</option>' in settings
+        assert 'id="anprManufacturer"' in settings and 'value="hikvision"' in settings
+        assert 'id="anprDirectionMapping"' in settings
+    assert "HIKVISION ANPR" in dashboard
+    assert (root / "www" / "device-models" / "hikvision-anpr.svg").is_file()
 
 
 def test_parse_hikvision_json_notification_and_reject_non_anpr():
@@ -152,9 +257,10 @@ def test_hikvision_camera_credentials_are_digest_only_at_rest(monkeypatch):
     class Request:
         app = {"hass": hass}
         headers = {}
+        payload = {"operation": "create_camera", "camera_id": "drive", "display_name": "Drive ANPR", "manufacturer": "hikvision", "front_is_arrival": False, "entry_id": "gate-entry", "remote_ip": "192.168.1.20"}
 
         async def json(self):
-            return {"operation": "create_camera", "camera_id": "drive", "entry_id": "gate-entry", "remote_ip": "192.168.1.20"}
+            return self.payload
 
     monkeypatch.setattr(http_module, "_request_can_manage_dashboard_access", lambda *_: True)
     response = asyncio.run(http_module.AkuvoxGuestAdmin().post(Request()))
@@ -163,6 +269,12 @@ def test_hikvision_camera_credentials_are_digest_only_at_rest(monkeypatch):
     assert issued["authentication_method"] == "MD5digest"
     assert stored["digest_ha1"] == hikvision_digest_ha1(issued["username"], "Akuvox ANPR", issued["password"])
     assert issued["password"] not in str(settings.data)
+    assert stored["manufacturer"] == "hikvision"
+    assert stored["display_name"] == "Drive ANPR"
+    assert stored["front_is_arrival"] is False
+    Request.payload = {**Request.payload, "camera_id": "unsupported", "manufacturer": "other"}
+    rejected = asyncio.run(http_module.AkuvoxGuestAdmin().post(Request()))
+    assert rejected["args"][0]["error"] == "unsupported ANPR manufacturer"
 
 
 def test_guest_admin_rejects_non_admin_and_guest_bootstrap_rejects_http(monkeypatch):
@@ -243,7 +355,13 @@ def test_hikvision_webhook_checks_camera_secret_and_ip_then_matches_active_plate
         "guest_users": {}, "guest_actions": {},
         "anpr_cameras": {"drive": {"username": username, "digest_ha1": hikvision_digest_ha1(username, realm, password), "realm": realm, "entry_id": "gate-entry", "enabled": True, "remote_ip": "192.168.1.20"}},
     }, get_credential_prompts=lambda: {"anpr": True})
-    root = {"settings_store": settings, "users_store": users, "gate-entry": {"options": {"participate_in_sync": True, "sync_groups": ["Default"]}}}
+    stored_events = []
+
+    class HistoryStore:
+        async def async_add_event(self, event, event_id):
+            stored_events.append((event, event_id))
+
+    root = {"settings_store": settings, "users_store": users, "anpr_history_store": HistoryStore(), "gate-entry": {"options": {"participate_in_sync": True, "sync_groups": ["Default"]}}}
     hass = SimpleNamespace(data={"akuvox_ac": root})
     called = []
 
@@ -285,9 +403,10 @@ def test_hikvision_webhook_checks_camera_secret_and_ip_then_matches_active_plate
         f'qop=auth, nc={nonce_count}, cnonce="{cnonce}", response="{response_hash}", algorithm=MD5'
     )}
     result = asyncio.run(http_module.AkuvoxHikvisionANPR().post(Request(), "drive"))
-    assert result["args"][0] == {"ok": True, "matched": True, "entry_id": "gate-entry"}
+    assert result["args"][0] == {"ok": True, "matched": True, "direction": "arrived", "access_granted": True, "entry_id": "gate-entry"}
+    assert stored_events[0][0]["plate"] == "AB12CDE"
     assert called[0]["triggered_by_name"] == "Steve"
-    assert called[0]["event_label"] == "ANPR access granted to Steve"
+    assert called[0]["event_label"] == "Steve arrived (ANPR)"
 
     Request.remote = "192.168.1.21"
     denied = asyncio.run(http_module.AkuvoxHikvisionANPR().post(Request(), "drive"))
@@ -351,6 +470,23 @@ def test_manual_guest_control_event_is_recorded_for_alert_flow():
     assert calls[0]["Event"] == "Steve held the gate open"
     assert calls[0]["Result"] == "Access Granted"
     assert calls[0]["UserID"] == "HA001"
+
+
+def test_anpr_departure_is_logged_without_opening_gate(monkeypatch):
+    events = []
+
+    class Coordinator:
+        async def async_handle_manual_event(self, event):
+            events.append(dict(event))
+
+    root = {"gate": {"coordinator": Coordinator()}}
+    hass = SimpleNamespace()
+    monkeypatch.setattr(http_module, "_ingest_history_event", lambda _hass, event: events.append(dict(event)))
+    asyncio.run(http_module._record_anpr_departure(
+        hass, root, entry_id="gate", user_id="HA001", user_name="Steve", camera_name="Rear Camera"
+    ))
+    assert events[0]["Event"] == "Steve left"
+    assert events[0]["Result"] == "Vehicle Left"
 
 
 def test_dashboard_control_endpoint_rechecks_linked_users_action_grant(monkeypatch):

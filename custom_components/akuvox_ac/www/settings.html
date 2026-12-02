@@ -1878,6 +1878,7 @@ function renderGuestAccess(){
   const deviceOptions = devices.map(device => `<option value="${escapeHtml(guestDeviceId(device))}">${escapeHtml(device.name || device.device_name || guestDeviceId(device))}</option>`).join('');
   entrySelect.innerHTML = deviceOptions;
   anprSelect.innerHTML = deviceOptions;
+  renderDeviceSetupType();
   actionSelect.innerHTML = Object.entries(GUEST_ACTION_LABELS).map(([id, label]) => `<option value="${id}">${escapeHtml(label)}</option>`).join('');
   const grantBox = document.getElementById('guestActionGrants');
   const saved = SETTINGS_DATA.guest_configuration?.users?.[userSelect.value]?.actions || [];
@@ -1898,7 +1899,18 @@ function renderAnprCameraList(){
   const host = document.getElementById('anprCameraList');
   if (!host) return;
   const cameras = SETTINGS_DATA.guest_configuration?.cameras || [];
-  host.innerHTML = cameras.map(camera => `<div class="d-flex flex-wrap align-items-center justify-content-between gap-2 border rounded p-2 mb-2"><span>${escapeHtml(camera.camera_id)} → ${escapeHtml(camera.entry_id)} ${camera.remote_ip ? `(${escapeHtml(camera.remote_ip)})` : ''}</span><button class="btn btn-sm btn-outline-danger" type="button" data-revoke-camera="${escapeHtml(camera.camera_id)}">Revoke</button></div>`).join('');
+  host.innerHTML = cameras.map(camera => `<div class="d-flex flex-wrap align-items-center gap-2 border rounded p-2 mb-2"><span class="me-auto"><strong>${escapeHtml(camera.display_name || camera.camera_id)}</strong> · Hikvision ANPR · ${escapeHtml(camera.entry_id)} ${camera.remote_ip ? `(${escapeHtml(camera.remote_ip)})` : ''} · ${camera.last_seen ? `Last event ${escapeHtml(camera.last_seen)}` : 'Awaiting first event'}</span><select class="form-select form-select-sm" style="max-width:230px" data-camera-mapping="${escapeHtml(camera.camera_id)}" aria-label="Front and rear plate mapping"><option value="front_arrives" ${camera.front_is_arrival !== false ? 'selected' : ''}>Front plate = arrived</option><option value="rear_arrives" ${camera.front_is_arrival === false ? 'selected' : ''}>Rear plate = arrived (flipped)</option></select><button class="btn btn-sm btn-outline-info" type="button" data-save-camera-mapping="${escapeHtml(camera.camera_id)}">Save mapping</button><button class="btn btn-sm btn-outline-danger" type="button" data-revoke-camera="${escapeHtml(camera.camera_id)}">Remove</button></div>`).join('');
+  host.querySelectorAll('[data-save-camera-mapping]').forEach(button => button.addEventListener('click', async () => {
+    const camera = cameras.find(item => item.camera_id === button.dataset.saveCameraMapping);
+    const select = host.querySelector(`[data-camera-mapping="${CSS.escape(button.dataset.saveCameraMapping)}"]`);
+    try {
+      await guestAdminPost({operation:'set_camera_mapping', camera_id:button.dataset.saveCameraMapping, front_is_arrival:select.value === 'front_arrives'});
+      if (camera) camera.front_is_arrival = select.value === 'front_arrives';
+      document.getElementById('anprStatus').textContent = 'Plate direction mapping saved.';
+    } catch (error) {
+      document.getElementById('anprStatus').textContent = error.message || 'Unable to save plate mapping.';
+    }
+  }));
   host.querySelectorAll('[data-revoke-camera]').forEach(button => button.addEventListener('click', async () => {
     try {
       await guestAdminPost({operation:'revoke_camera', camera_id:button.dataset.revokeCamera});
@@ -1909,6 +1921,16 @@ function renderAnprCameraList(){
       document.getElementById('anprStatus').textContent = error.message || 'Unable to revoke camera endpoint.';
     }
   }));
+}
+
+function renderDeviceSetupType(){
+  const selector = document.getElementById('deviceSetupType');
+  const anprFields = document.getElementById('anprSetupFields');
+  const nativeNotice = document.getElementById('nativeDeviceSetupNotice');
+  if (!selector || !anprFields || !nativeNotice) return;
+  const isAnpr = selector.value === 'ANPR';
+  anprFields.hidden = !isAnpr;
+  nativeNotice.hidden = isAnpr;
 }
 
 async function guestAdminPost(body){
@@ -1968,10 +1990,16 @@ async function createAnprCamera(){
   const output = document.getElementById('anprCameraOutput');
   const status = document.getElementById('anprStatus');
   try {
-    const result = await guestAdminPost({operation:'create_camera', camera_id:document.getElementById('anprCameraId').value.trim(), entry_id:document.getElementById('anprEntrySelect').value, remote_ip:document.getElementById('anprCameraIp').value.trim()});
+    const frontIsArrival = document.getElementById('anprDirectionMapping').value === 'front_arrives';
+    const payload = {operation:'create_camera', manufacturer:document.getElementById('anprManufacturer').value, display_name:document.getElementById('anprCameraName').value.trim(), camera_id:document.getElementById('anprCameraId').value.trim(), entry_id:document.getElementById('anprEntrySelect').value, remote_ip:document.getElementById('anprCameraIp').value.trim(), front_is_arrival:frontIsArrival};
+    const result = await guestAdminPost(payload);
     output.value = `Endpoint: ${location.origin}${result.webhook_path}\nAuthentication: ${result.authentication_method}\nUsername: ${result.username}\nPassword: ${result.password}`;
     status.textContent = 'Save these one-time camera credentials securely. In the camera HTTP-host settings use the endpoint, XML or JSON format, and MD5 digest authentication.';
     status.className = 'small mt-2 text-success';
+    SETTINGS_DATA.guest_configuration.cameras ||= [];
+    SETTINGS_DATA.guest_configuration.cameras = SETTINGS_DATA.guest_configuration.cameras.filter(camera => camera.camera_id !== payload.camera_id);
+    SETTINGS_DATA.guest_configuration.cameras.push({...payload, camera_id:payload.camera_id, last_seen:''});
+    renderAnprCameraList();
   } catch (error) {
     status.textContent = error.message || 'Unable to create camera endpoint.';
     status.className = 'small mt-2 text-danger';
@@ -2802,6 +2830,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('guestSaveActionBtn')?.addEventListener('click', saveGuestActionConfig);
   document.getElementById('guestConfigAction')?.addEventListener('change', renderGuestAccess);
   document.getElementById('anprCreateBtn')?.addEventListener('click', createAnprCamera);
+  document.getElementById('deviceSetupType')?.addEventListener('change', renderDeviceSetupType);
   const backBtn = document.getElementById('btnBack');
   if (backBtn) {
     backBtn.href = buildHref('index');
@@ -3160,15 +3189,29 @@ document.addEventListener('DOMContentLoaded', async () => {
           <button class="btn btn-outline-info mt-2" id="guestSaveActionBtn" type="button">Save action configuration</button>
           <div id="guestConfigStatus" class="small mt-2 muted" role="status"></div>
         </div>
-        <div class="col-12"><hr><h3 class="h6">Hikvision ANPR camera</h3>
-          <p class="muted small">Accepts Hikvision ISAPI ANPR notifications in XML or JSON, including the camera HTTP-host MD5 digest authentication mode. Use HTTPS or set the camera IP allowlist when sending over HTTP.</p>
-          <div class="row g-2 align-items-end">
-            <div class="col-12 col-md-3"><label class="form-label" for="anprCameraId">Camera name</label><input class="form-control" id="anprCameraId" placeholder="front-drive"></div>
-            <div class="col-12 col-md-3"><label class="form-label" for="anprEntrySelect">Akuvox device</label><select class="form-select" id="anprEntrySelect"></select></div>
-            <div class="col-12 col-md-3"><label class="form-label" for="anprCameraIp">Camera IP (required for HTTP)</label><input class="form-control" id="anprCameraIp" placeholder="192.168.1.20"></div>
-            <div class="col-12 col-md-3"><button class="btn btn-outline-info" id="anprCreateBtn" type="button">Create camera endpoint</button></div>
+        <div class="col-12"><hr><h3 class="h6">Add a device</h3>
+          <p class="muted small">Choose a device type to show the settings it needs. Intercoms and keypads are added through Home Assistant; Hikvision ANPR cameras send events to this integration.</p>
+          <div class="row g-2 mb-3"><div class="col-12 col-md-4">
+            <label class="form-label" for="deviceSetupType">Device type</label>
+            <select class="form-select" id="deviceSetupType"><option value="Intercom">Intercom</option><option value="Keypad">Keypad</option><option value="ANPR">ANPR</option></select>
+          </div></div>
+          <div id="nativeDeviceSetupNotice" class="border rounded p-3 mb-3">
+            <div class="muted small mb-2">Add or configure this Akuvox device using the Home Assistant integration setup.</div>
+            <a class="btn btn-outline-info btn-sm" href="/config/integrations/dashboard/add?domain=akuvox_ac">Open device setup</a>
           </div>
-          <textarea class="form-control mt-2" id="anprCameraOutput" rows="3" readonly aria-label="Camera endpoint and one-time credentials"></textarea>
+          <div id="anprSetupFields" hidden>
+            <p class="muted small">Set the Hikvision camera or NVR to send ANPR HTTP-host events to the endpoint below. Use HTTPS or set a source IP when sending over HTTP.</p>
+            <div class="row g-2 align-items-end">
+              <div class="col-12 col-md-2"><label class="form-label" for="anprManufacturer">Manufacturer</label><select class="form-select" id="anprManufacturer"><option value="hikvision">Hikvision</option></select></div>
+              <div class="col-12 col-md-2"><label class="form-label" for="anprCameraName">Display name</label><input class="form-control" id="anprCameraName" placeholder="Front Drive"></div>
+              <div class="col-12 col-md-2"><label class="form-label" for="anprCameraId">Camera ID</label><input class="form-control" id="anprCameraId" placeholder="front-drive"></div>
+              <div class="col-12 col-md-2"><label class="form-label" for="anprEntrySelect">Akuvox device</label><select class="form-select" id="anprEntrySelect"></select></div>
+              <div class="col-12 col-md-2"><label class="form-label" for="anprCameraIp">Camera/NVR IP</label><input class="form-control" id="anprCameraIp" placeholder="192.168.1.20"></div>
+              <div class="col-12 col-md-2"><label class="form-label" for="anprDirectionMapping">Plate mapping</label><select class="form-select" id="anprDirectionMapping"><option value="front_arrives">Front plate = arrived</option><option value="rear_arrives">Rear plate = arrived (flipped)</option></select></div>
+            </div>
+            <button class="btn btn-outline-info mt-2" id="anprCreateBtn" type="button">Add ANPR camera</button>
+            <textarea class="form-control mt-2" id="anprCameraOutput" rows="3" readonly aria-label="Camera endpoint and one-time credentials"></textarea>
+          </div>
           <div id="anprStatus" class="small mt-2 muted" role="status"></div>
           <div id="anprCameraList" class="mt-2"></div>
         </div>

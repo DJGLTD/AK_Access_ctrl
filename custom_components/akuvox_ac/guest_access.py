@@ -235,11 +235,53 @@ def parse_hikvision_notification(body: bytes) -> Optional[Dict[str, str]]:
     plate = next((normalize_license_plate(item) for item in plates if item.strip()), "")
     if not 2 <= len(plate) <= 12:
         return None
+    vehicle_heads = values.get("vehiclehead", []) + values.get("vehicle_head", [])
+    plate_modes = values.get("picrecogmode", []) + values.get("pic_recog_mode", [])
+    plate_face = ""
+    if any(value.strip().lower() in {"forward", "front"} for value in vehicle_heads) or any(
+        value.strip() == "0" for value in plate_modes
+    ):
+        plate_face = "front"
+    elif any(value.strip().lower() in {"back", "backward", "rear"} for value in vehicle_heads) or any(
+        value.strip() == "1" for value in plate_modes
+    ):
+        plate_face = "rear"
+    entrance_directions = (
+        values.get("entrancedirection", [])
+        + values.get("entrance_direction", [])
+        + values.get("direction", [])
+    )
+    entrance_direction = next(
+        (value.strip().lower() for value in entrance_directions if value.strip().lower() in {"enter", "leave"}),
+        "",
+    )
+    event_times = values.get("datetime", []) + values.get("eventtime", []) + values.get("event_time", [])
     return {
         "event_type": "anpr",
         "event_state": (states[0].lower() if states else "active"),
         "license_plate": plate,
+        "plate_face": plate_face,
+        "entrance_direction": entrance_direction,
+        "timestamp": next((value[:64] for value in event_times if value.strip()), ""),
     }
+
+
+def resolve_anpr_event_direction(parsed: Any, camera: Any) -> str:
+    """Classify Hikvision entry/exit metadata using the configured plate-side map."""
+    if not isinstance(parsed, dict):
+        return "arrived"
+    entrance_direction = str(parsed.get("entrance_direction") or "").strip().lower()
+    if entrance_direction == "enter":
+        return "arrived"
+    if entrance_direction == "leave":
+        return "left"
+    plate_face = str(parsed.get("plate_face") or "").strip().lower()
+    if plate_face not in {"front", "rear"}:
+        # Preserve existing cameras that don't include direction metadata.
+        return "arrived"
+    front_is_arrival = not isinstance(camera, dict) or camera.get("front_is_arrival", True) is not False
+    is_arrival = (plate_face == "front") == front_is_arrival
+    return "arrived" if is_arrival else "left"
 
 
 def normalize_ip_address(value: Any) -> str:

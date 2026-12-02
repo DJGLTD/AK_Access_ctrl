@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 180" preserveAspectRatio="xMidYMid meet" role="img" aria-labelledby="title desc">
+  <title id="title">ANPR camera</title>
+  <desc id="desc">Illustration of a weatherproof licence plate recognition camera.</desc>
+  <defs>
+    <linearGradient id="body" x1="0" x2="1" y1="0" y2="1">
+      <stop offset="0" stop-color="#71849b"/><stop offset="1" stop-color="#26364b"/>
+    </linearGradient>
+    <linearGradient id="lens" x1="0" x2="1" y1="0" y2="1">
+      <stop offset="0" stop-color="#30d5ff"/><stop offset=".55" stop-color="#153f70"/><stop offset="1" stop-color="#08111f"/>
+    </linearGradient>
+  </defs>
+  <path d="M28 138h42v12H28z" fill="#344a63"/>
+  <path d="M49 138V86c0-7 5-12 12-12h17v12H66v52" fill="#546b83" stroke="#8ba2ba" stroke-width="3"/>
+  <path d="M67 51c0-9 7-16 16-16h105c12 0 22 10 22 22v54c0 10-8 18-18 18H85c-10 0-18-8-18-18z" fill="url(#body)" stroke="#a8bacb" stroke-width="3"/>
+  <path d="M180 48h20c8 0 14 6 14 14v47c0 8-6 14-14 14h-20z" fill="#18283b" stroke="#6d8298" stroke-width="3"/>
+  <circle cx="113" cy="78" r="26" fill="#101a29" stroke="#b4c6d7" stroke-width="4"/>
+  <circle cx="113" cy="78" r="17" fill="url(#lens)" stroke="#59d8ff" stroke-width="2"/>
+  <circle cx="107" cy="72" r="5" fill="#d7f6ff" opacity=".82"/>
+  <circle cx="167" cy="67" r="5" fill="#f14558"/>
+  <circle cx="167" cy="83" r="5" fill="#f14558"/>
+  <path d="M90 104h62v13H90z" rx="3" fill="#111c2b" stroke="#94a8bc" stroke-width="2"/>
+  <path d="M96 110h50" stroke="#26c8ff" stroke-width="2" stroke-dasharray="4 4"/>
+  <path d="M72 47h42" stroke="#d8e5f0" stroke-width="2" opacity=".45"/>
+</svg>

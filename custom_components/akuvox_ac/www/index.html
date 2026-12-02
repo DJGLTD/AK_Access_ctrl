@@ -1363,7 +1363,8 @@ const DEVICE_MODEL_ASSETS = {
   E21:'compact-door', E20:'compact-door', E13:'compact-door', E12:'compact-door',
   X912:'x912', E16:'face-slim', A05:'face-slim',
   A08:'access-keypad', A03:'access-keypad', A02:'access-keypad', A01:'access-keypad',
-  A095:'controller', A094:'controller', A092:'controller'
+  A095:'controller', A094:'controller', A092:'controller',
+  'HIKVISION ANPR':'hikvision-anpr'
 };
 
 function deviceArtwork(model){
@@ -1381,6 +1382,7 @@ function renderDevices(devs){
     deviceSub.textContent = `${onlineCount} Online Device${onlineCount === 1 ? '' : 's'}`;
   }
   const cards = (devs || []).map(d => {
+    const isAnpr = String(d.type || '').toUpperCase() === 'ANPR';
     const online = !!d.online;
     const statusKeyRaw = d.status ?? (online ? 'online' : 'offline');
     const statusKey = String(statusKeyRaw).toLowerCase();
@@ -1389,9 +1391,11 @@ function renderDevices(devs){
     if (statusKey === 'rebooting') statusBadge = badge('Rebooting', 'rebooting');
     else if (statusKey === 'online') statusBadge = badge('Online', 'online');
     else if (statusKey === 'offline') statusBadge = badge('Offline', 'offline');
+    else if (isAnpr && statusKey === 'awaiting_event') statusBadge = badge('Awaiting Event', 'pending');
+    else if (isAnpr && statusKey === 'pending') statusBadge = badge('Awaiting Event', 'pending');
     else statusBadge = badge(statusKeyRaw, 'pending');
 
-    const id     = d.entry_id || d.id || '';
+    const id     = isAnpr ? '' : (d.entry_id || '');
     const syncStatusRaw = String(d.sync_status || '').toLowerCase();
     const syncAttr = id ? `data-sync-status="${escapeHtml(id)}"` : '';
     let syncBadge;
@@ -1406,7 +1410,7 @@ function renderDevices(devs){
     }
     const lastChecked = d.last_checked
       ? formatWhen(d.last_checked)
-      : 'Awaiting first check';
+      : (isAnpr ? 'Awaiting first event' : 'Awaiting first check');
     const name   = escapeHtml(safeDeviceName(d));
     const model  = escapeHtml(d.model || 'Other Akuvox');
     const type   = escapeHtml(d.type || 'Akuvox Device');
@@ -1427,11 +1431,11 @@ function renderDevices(devs){
           <h3 class="device-title">${name}</h3>
           ${statusBadge}
         </div>
-        <div class="device-model">Akuvox ${model} · ${type}</div>
+      <div class="device-model">${isAnpr ? model : `Akuvox ${model}`} · ${type}</div>
         <div class="device-ip small-mono">${ip}</div>
         <div class="device-sync-row">
-          ${syncBadge}
-          <span class="device-last-sync">Last Checked: ${escapeHtml(lastChecked)}</span>
+          ${isAnpr ? '' : syncBadge}
+          <span class="device-last-sync">${isAnpr ? 'Last event' : 'Last Checked'}: ${escapeHtml(lastChecked)}</span>
         </div>
         <div class="device-actions">${syncBtn}${openBtn}${editBtn}${rebootBtn}</div>
       </div>
@@ -2139,7 +2143,7 @@ function renderSystemAlerts(state){
   if (!host) return;
   const devices = Array.isArray(state?.devices) ? state.devices : [];
   const kpis = state?.kpis || {};
-  const offlineCount = devices.filter(device => !device.online).length;
+  const offlineCount = devices.filter(device => !device.online && String(device.type || '').toUpperCase() !== 'ANPR').length;
   const pendingCount = Number.isFinite(Number(kpis.pending)) ? Number(kpis.pending) : 0;
   const unidentified = devices.filter(device => !device.model || device.model === 'Other Akuvox').length;
   const now = new Date();
@@ -3785,7 +3789,7 @@ function startNextSyncCountdown(iso, fallbackTime){
             <div class="p-4 text-muted">Loading…</div>
           </div>
         </div>
-        <div class="panel-footer">All configured devices <i class="bi bi-arrow-right ms-2"></i></div>
+        <div class="panel-footer"><span>All configured devices</span><i class="bi bi-arrow-right ms-2"></i><a class="panel-link ms-2" href="/akuvox-ac/anpr-history">ANPR vehicle search</a></div>
       </article>
 
       <article class="card" id="sectionAlerts">

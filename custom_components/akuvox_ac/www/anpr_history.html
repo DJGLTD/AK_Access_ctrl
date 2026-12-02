@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ANPR Vehicle Search</title>
+  <style>
+    :root{color-scheme:dark;--bg:#061222;--card:#0c1c30;--line:#203650;--muted:#9db0c5;--blue:#1686ff}
+    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:#f3f7fb;font:15px system-ui,sans-serif}
+    main{width:min(1320px,calc(100% - 32px));margin:28px auto}.top{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:20px}
+    h1{font-size:1.5rem;margin:0}.layout{display:grid;grid-template-columns:minmax(260px,.75fr) minmax(0,1.5fr);gap:16px}
+    .panel{border:1px solid var(--line);border-radius:10px;background:var(--card);overflow:hidden}.panel h2{font-size:1rem;padding:14px 16px;margin:0;border-bottom:1px solid var(--line)}
+    .body{padding:14px}.search{display:flex;gap:8px}.search input{min-width:0;flex:1}.form-control{background:#071629;color:#f3f7fb;border-color:#29445f}
+    .form-control:focus{background:#071629;color:#fff}.vehicle,.event{padding:12px;border-bottom:1px solid var(--line)}.vehicle{width:100%;text-align:left;color:inherit;background:transparent;border-width:0 0 1px;cursor:pointer}.vehicle:hover,.vehicle.active{background:#112d4a}
+    .plate{font:700 1rem ui-monospace,monospace;letter-spacing:.06em}.muted{color:var(--muted);font-size:.85rem}.badge-dir{color:#b8dcff;background:#12365b;border-radius:99px;padding:3px 9px;font-size:.75rem}
+    .event{display:grid;grid-template-columns:minmax(140px,.65fr) minmax(90px,.4fr) minmax(130px,1fr) minmax(130px,1fr);gap:12px;align-items:center}
+    .empty{color:var(--muted);padding:22px 12px}.back{color:#88c1ff;text-decoration:none}.notice{margin:12px 0;color:#ffcf77}
+    .btn{border:1px solid #1686ff;border-radius:6px;background:#086be2;color:#fff;padding:8px 14px;font-weight:650;cursor:pointer}
+    @media(max-width:760px){main{width:calc(100% - 20px);margin:14px auto}.layout{grid-template-columns:1fr}.event{grid-template-columns:1fr 1fr;gap:6px}.top{align-items:flex-start;flex-direction:column}}
+  </style>
+</head>
+<body>
+  <main>
+    <div class="top"><div><a class="back" href="/akuvox-ac/">← Dashboard</a><h1>ANPR vehicle search</h1></div></div>
+    <p class="muted">Search every registration recorded by your ANPR cameras, including vehicles not assigned to a user.</p>
+    <div id="notice" class="notice" role="status"></div>
+    <div class="layout">
+      <section class="panel"><h2>Vehicles</h2><div class="body"><form class="search" id="searchForm"><input class="form-control" id="query" aria-label="Search registrations" placeholder="Enter a registration"><button class="btn btn-primary" type="submit">Search</button></form><div id="vehicles" class="mt-3"><div class="empty">Loading vehicles…</div></div></div></section>
+      <section class="panel"><h2 id="eventsTitle">Vehicle events</h2><div id="events"><div class="empty">Select a vehicle to view its events.</div></div></section>
+    </div>
+  </main>
+  <script>
+    const notice=document.getElementById('notice'), vehicleList=document.getElementById('vehicles'), eventList=document.getElementById('events');
+    const api=async(url)=>{const response=await fetch(url,{credentials:'same-origin'});if(response.status===401||response.status===403)throw new Error('Administrator access is required to view vehicle history.');if(!response.ok)throw new Error('Vehicle history could not be loaded.');return response.json()};
+    const showError=(error)=>{notice.textContent=error.message;};
+    async function loadVehicles(query=''){try{notice.textContent='';const params=new URLSearchParams();if(query)params.set('q',query);const data=await api('/api/akuvox_ac/anpr-history/vehicles?'+params);vehicleList.replaceChildren();if(!data.vehicles.length){vehicleList.innerHTML='<div class="empty">No matching vehicles recorded.</div>';return;}for(const vehicle of data.vehicles){const button=document.createElement('button');button.type='button';button.className='vehicle';const plate=document.createElement('div');plate.className='plate';plate.textContent=vehicle.plate;const meta=document.createElement('div');meta.className='muted mt-1';meta.textContent=`${vehicle.event_count} event${vehicle.event_count===1?'':'s'} · Last seen ${vehicle.last_seen||'unknown'}`;button.append(plate,meta);button.addEventListener('click',()=>loadEvents(vehicle.plate,button));vehicleList.append(button);}}catch(error){showError(error);vehicleList.innerHTML='<div class="empty">Vehicle search is unavailable.</div>';}}
+    async function loadEvents(plate,button){try{notice.textContent='';document.querySelectorAll('.vehicle').forEach(item=>item.classList.remove('active'));button.classList.add('active');const data=await api('/api/akuvox_ac/anpr-history/events?'+new URLSearchParams({plate}));document.getElementById('eventsTitle').textContent=`Events for ${data.plate}`;eventList.replaceChildren();for(const event of data.events){const row=document.createElement('div');row.className='event';for(const value of [event.timestamp||'Unknown time',event.direction||'Detected',`${event.camera_name||event.camera_id||'Camera'} · ${event.result||'observed'}`,event.user_name||'Unassigned vehicle']){const cell=document.createElement('div');cell.textContent=value;row.append(cell);}eventList.append(row);}if(!data.events.length)eventList.innerHTML='<div class="empty">No events found for this vehicle.</div>';}catch(error){showError(error);}}
+    document.getElementById('searchForm').addEventListener('submit',(event)=>{event.preventDefault();loadVehicles(document.getElementById('query').value.trim());});
+    loadVehicles();
+  </script>
+</body>
+</html>

@@ -123,6 +123,7 @@ def test_model_selectors_and_artwork_are_bundled():
         "face-slim.svg",
         "access-keypad.svg",
         "controller.svg",
+        "hikvision-anpr.svg",
     ):
         asset = artwork / filename
         assert asset.is_file()
@@ -215,7 +216,7 @@ def test_device_overview_uses_persisted_last_checked_time():
     dashboard = (WWW / "index.html").read_text(encoding="utf-8")
     mobile = (WWW / "index-mob.html").read_text(encoding="utf-8")
 
-    assert "Last Checked: ${escapeHtml(lastChecked)}" in dashboard
+    assert "${isAnpr ? 'Last event' : 'Last Checked'}: ${escapeHtml(lastChecked)}" in dashboard
     assert "d.last_checked" in dashboard
     assert "Awaiting first check" in dashboard
     assert "<th>Last Checked</th>" in mobile
