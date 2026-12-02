@@ -92,6 +92,7 @@ from .guest_access import (
     normalize_license_plate,
     normalize_guest_grants,
     parse_hikvision_notification,
+    resolve_anpr_event_direction,
     sanitize_guest_action_config,
     verify_guest_secret,
     verify_hikvision_digest,
@@ -3952,6 +3953,42 @@ def _serialize_devices(root: Dict[str, Any]) -> tuple[List[Dict[str, Any]], bool
     return devices, any_alarm
 
 
+def _serialize_anpr_devices(
+    root: Dict[str, Any], *, now: Optional[dt.datetime] = None
+) -> List[Dict[str, Any]]:
+    """Expose configured ANPR cameras in the same overview list as Akuvox devices."""
+    settings = _guest_settings(root)
+    if not settings:
+        return []
+    current = now or dt_util.now()
+    devices: List[Dict[str, Any]] = []
+    for camera_id, camera in settings.data["anpr_cameras"].items():
+        if not isinstance(camera, dict) or not camera.get("enabled"):
+            continue
+        last_seen = camera.get("last_seen")
+        last_seen_at = _parse_datetime_value(last_seen) if last_seen else None
+        if last_seen_at and current.tzinfo and last_seen_at.tzinfo is None:
+            last_seen_at = last_seen_at.replace(tzinfo=current.tzinfo)
+        online = bool(
+            last_seen_at
+            and (current - last_seen_at).total_seconds() <= 15 * 60
+            and (current - last_seen_at).total_seconds() >= -60
+        )
+        devices.append(
+            {
+                "id": f"anpr:{camera_id}",
+                "type": "ANPR",
+                "model": f"{str(camera.get('manufacturer') or 'hikvision').title()} ANPR",
+                "name": str(camera.get("display_name") or camera_id),
+                "ip": str(camera.get("remote_ip") or ""),
+                "online": online,
+                "status": "online" if online else "awaiting_event",
+                "last_checked": str(last_seen or ""),
+            }
+        )
+    return devices
+
+
 def _next_health_check_eta(
     root: Dict[str, Any],
     *,
@@ -4279,21 +4316,22 @@ class AkuvoxUIView(HomeAssistantView):
                         pass
 
             devices_serialized, any_alarm = _serialize_devices(root)
-            response["devices"] = devices_serialized
+            anpr_devices = _serialize_anpr_devices(root)
+            devices = devices_serialized + anpr_devices
+            response["devices"] = devices
             response["capabilities"] = {"alarm_relay": any_alarm}
-            devices = devices_serialized
 
             kpis["devices"] = len(devices)
             kpis["next_health_check_eta"] = _next_health_check_eta(root)
             queue_active = bool(getattr(root.get("sync_queue"), "_active", False))
             kpis["pending"] = sum(
                 1
-                for d in devices
+                for d in devices_serialized
                 if d.get("sync_status") != "in_sync" and d.get("online", True)
             )
             kpis["sync_active"] = queue_active or any(
                 d.get("online", True) and d.get("sync_status") == "in_progress"
-                for d in devices
+                for d in devices_serialized
             )
 
             us = root.get("users_store")
@@ -5875,7 +5913,15 @@ class AkuvoxUISettings(HomeAssistantView):
                 if action in ALLOWED_GUEST_ACTIONS and sanitize_guest_action_config(value)
             }
             guest_configuration["cameras"] = [
-                {"camera_id": camera_id, "entry_id": value.get("entry_id"), "remote_ip": value.get("remote_ip", "")}
+                {
+                    "camera_id": camera_id,
+                    "display_name": value.get("display_name") or camera_id,
+                    "entry_id": value.get("entry_id"),
+                    "remote_ip": value.get("remote_ip", ""),
+                    "manufacturer": "hikvision",
+                    "front_is_arrival": value.get("front_is_arrival", True) is not False,
+                    "last_seen": value.get("last_seen") or "",
+                }
                 for camera_id, value in guest_settings.data["anpr_cameras"].items()
                 if isinstance(value, dict) and value.get("enabled")
             ]
@@ -8096,6 +8142,51 @@ async def _record_guest_action(
     await coord.async_handle_manual_event(dict(event))
 
 
+async def _record_anpr_departure(
+    hass: HomeAssistant,
+    root: Dict[str, Any],
+    *,
+    entry_id: str,
+    user_id: str,
+    user_name: str,
+    camera_name: str,
+) -> None:
+    """Record a recognized exit without activating the entrance relay."""
+    bucket = root.get(entry_id) if entry_id else None
+    coord = bucket.get("coordinator") if isinstance(bucket, dict) else None
+    if not coord:
+        raise RuntimeError("configured Akuvox device is unavailable")
+    now = dt_util.now().replace(microsecond=0)
+    title = f"{user_name} left"
+    event = {
+        "_source": "hikvision_anpr",
+        "_category": "access",
+        "_device": camera_name,
+        "_device_id": entry_id,
+        "_key": f"anpr:{camera_name}:{user_id}:left:{now.timestamp()}",
+        "entry_id": entry_id,
+        "timestamp": now.isoformat(),
+        "DateTime": now.isoformat(),
+        "Date": now.date().isoformat(),
+        "Time": now.strftime("%H:%M:%S"),
+        "Device": camera_name,
+        "Event": title,
+        "Description": title,
+        "Type": "ANPR departure",
+        "AccessMethod": "License plate recognition",
+        "AccessType": "Hikvision ANPR",
+        "Result": "Vehicle Left",
+        "AccessResult": "Vehicle Left",
+        "Status": "Vehicle Left",
+        "UserID": user_id,
+        "User": user_name,
+        "UserName": user_name,
+        "Name": user_name,
+    }
+    _ingest_history_event(hass, event)
+    await coord.async_handle_manual_event(dict(event))
+
+
 async def _execute_configured_guest_action(
     hass: HomeAssistant,
     root: Dict[str, Any],
@@ -8280,8 +8371,15 @@ class AkuvoxGuestAdmin(HomeAssistantView):
         if op == "create_camera":
             camera_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(payload.get("camera_id") or ""))[:48]
             entry_id = str(payload.get("entry_id") or "").strip()
+            manufacturer = str(payload.get("manufacturer") or "hikvision").strip().lower()
+            display_name = re.sub(r"\s+", " ", str(payload.get("display_name") or camera_id)).strip()[:100]
+            front_is_arrival = payload.get("front_is_arrival", True)
             if not camera_id or not entry_id or not isinstance(root.get(entry_id), dict):
                 return web.json_response({"ok": False, "error": "valid camera id and Akuvox device required"}, status=400)
+            if manufacturer != "hikvision":
+                return web.json_response({"ok": False, "error": "unsupported ANPR manufacturer"}, status=400)
+            if not isinstance(front_is_arrival, bool):
+                return web.json_response({"ok": False, "error": "plate direction mapping must be selected"}, status=400)
             try:
                 remote_ip = normalize_ip_address(payload.get("remote_ip"))
             except ValueError:
@@ -8296,9 +8394,24 @@ class AkuvoxGuestAdmin(HomeAssistantView):
                 "entry_id": entry_id,
                 "enabled": True,
                 "remote_ip": remote_ip,
+                "display_name": display_name or camera_id,
+                "manufacturer": manufacturer,
+                "front_is_arrival": front_is_arrival,
+                "last_seen": "",
             }
             await _save_guest_settings(settings)
             return web.json_response({"ok": True, "webhook_path": f"/api/akuvox_ac/anpr/{camera_id}", "authentication_method": "MD5digest", "username": username, "password": password})
+
+        if op == "set_camera_mapping":
+            camera_id = str(payload.get("camera_id") or "")
+            camera = settings.data["anpr_cameras"].get(camera_id)
+            if not isinstance(camera, dict) or not camera.get("enabled"):
+                return web.json_response({"ok": False, "error": "ANPR camera not found"}, status=404)
+            if not isinstance(payload.get("front_is_arrival"), bool):
+                return web.json_response({"ok": False, "error": "plate direction mapping must be selected"}, status=400)
+            camera["front_is_arrival"] = payload["front_is_arrival"]
+            await _save_guest_settings(settings)
+            return web.json_response({"ok": True})
 
         if op == "revoke_camera":
             camera_id = str(payload.get("camera_id") or "")
@@ -8529,40 +8642,68 @@ class AkuvoxHikvisionANPR(HomeAssistantView):
         parsed = parse_hikvision_notification(body)
         if not parsed:
             return web.json_response({"ok": False}, status=400)
+        camera["last_seen"] = dt_util.now().isoformat()
+        last_saved = root.setdefault("anpr_last_seen_saved", {})
+        if not isinstance(last_saved, dict):
+            last_saved = {}
+            root["anpr_last_seen_saved"] = last_saved
+        if time.time() - float(last_saved.get(camera_id) or 0) >= 60:
+            try:
+                await _save_guest_settings(settings)
+                last_saved[camera_id] = time.time()
+            except Exception as err:
+                _LOGGER.debug("Unable to persist Hikvision last-seen time: %s", err)
         digest = hashlib.sha256(body).hexdigest()
         seen = root.setdefault("anpr_seen_events", {})
         seen = {key: stamp for key, stamp in seen.items() if time.time() - stamp < 30}
         if digest in seen:
             return web.json_response({"ok": True, "duplicate": True})
         users_store = root.get("users_store")
+        direction = resolve_anpr_event_direction(parsed, camera)
         plate_match = None
         if users_store:
             for user_id, profile in (users_store.all() or {}).items():
-                if not isinstance(profile, dict) or not _anpr_user_is_allowed_for_device(
-                    profile, root, str(camera.get("entry_id") or ""), settings
-                ):
+                if not isinstance(profile, dict):
                     continue
                 if parsed["license_plate"] in {
                     normalize_license_plate(item)
                     for item in _extract_license_plates(profile)
                 }:
+                    if direction == "arrived" and not _anpr_user_is_allowed_for_device(
+                        profile, root, str(camera.get("entry_id") or ""), settings
+                    ):
+                        continue
+                    if direction == "left" and str(profile.get("status") or "active").strip().lower() != "active":
+                        continue
                     plate_match = (str(user_id), profile)
                     break
         if not plate_match:
             return web.json_response({"ok": True, "matched": False})
         user_id, profile = plate_match
         try:
-            result = await async_open_gate(
-                hass, root, entry_id=camera.get("entry_id"),
-                triggered_by_id=user_id, triggered_by_name=str(profile.get("name") or user_id),
-                event_label=f"ANPR access granted to {profile.get('name') or user_id}",
-            )
+            user_name = str(profile.get("name") or user_id)
+            if direction == "left":
+                await _record_anpr_departure(
+                    hass, root, entry_id=str(camera.get("entry_id") or ""),
+                    user_id=user_id, user_name=user_name,
+                    camera_name=str(camera.get("display_name") or camera_id),
+                )
+                result = {"ok": True, "entry_id": camera.get("entry_id")}
+            else:
+                result = await async_open_gate(
+                    hass, root, entry_id=camera.get("entry_id"),
+                    triggered_by_id=user_id, triggered_by_name=user_name,
+                    event_label=f"{user_name} arrived (ANPR)",
+                )
         except Exception as err:
             _LOGGER.debug("Hikvision ANPR action failed: %s", err)
             return web.json_response({"ok": False, "error": "Akuvox relay unavailable"}, status=502)
         seen[digest] = time.time()
         root["anpr_seen_events"] = seen
-        return web.json_response({"ok": True, "matched": True, "entry_id": result.get("entry_id")})
+        return web.json_response({
+            "ok": True, "matched": True, "direction": direction,
+            "entry_id": result.get("entry_id"),
+        })
 
 
 # ========================= REGISTER =========================
