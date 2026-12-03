@@ -181,6 +181,9 @@ def test_guest_action_selection_is_preserved_when_settings_rerender():
 
     assert "const selectedActionId = actionSelect.value;" in settings_html
     assert "actionSelect.value = selectedActionId;" in settings_html
+    assert "function renderGuestActionConfig(){" in settings_html
+    assert "addEventListener('change', renderGuestActionConfig)" in settings_html
+    assert "addEventListener('change', renderGuestAccess)" not in settings_html
 
 
 def test_dashboard_post_views_use_dashboard_session_token_instead_of_signed_post():
