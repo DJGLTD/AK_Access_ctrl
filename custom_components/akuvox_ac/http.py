@@ -8337,6 +8337,27 @@ class AkuvoxGuestAdmin(HomeAssistantView):
             if not user_id or not isinstance(profile, dict) or not profile:
                 return web.json_response({"ok": False, "error": "known user id required"}, status=400)
             if op == "create_link":
+                requested_actions = normalize_guest_grants(payload.get("actions", []))
+                if not requested_actions:
+                    return web.json_response(
+                        {"ok": False, "error": "Select at least one action for this user before creating a guest link."},
+                        status=400,
+                    )
+                configured_actions = settings.data["guest_actions"]
+                ready_actions = {
+                    action
+                    for action in requested_actions
+                    if (action_config := sanitize_guest_action_config(configured_actions.get(action)))
+                    and isinstance(root.get(action_config["entry_id"]), dict)
+                }
+                if ready_actions != requested_actions:
+                    return web.json_response(
+                        {
+                            "ok": False,
+                            "error": "Configure each selected action in Global guest action setup before creating this link.",
+                        },
+                        status=400,
+                    )
                 try:
                     public_base = get_url(
                         hass,
@@ -8377,7 +8398,7 @@ class AkuvoxGuestAdmin(HomeAssistantView):
             existing = users.get(user_id, {})
             existing = existing if isinstance(existing, dict) else {}
             existing.update({"secret_hash": hash_guest_secret(secret), "enabled": True})
-            existing["actions"] = sorted(normalize_guest_grants(payload.get("actions", existing.get("actions", []))))
+            existing["actions"] = sorted(requested_actions)
             users[user_id] = existing
             _invalidate_guest_sessions(root, user_id)
             await _save_guest_settings(settings)
