@@ -1888,6 +1888,27 @@ const GUEST_ACTION_LABELS = {
 };
 
 function guestDeviceId(device){ return String(device?.entry_id || device?.id || ''); }
+const GUEST_LINK_CACHE_KEY = 'akuvox_guest_links_by_user';
+function readRememberedGuestLink(userId){
+  try {
+    const links = JSON.parse(localStorage.getItem(GUEST_LINK_CACHE_KEY) || '{}');
+    return typeof links[userId] === 'string' ? links[userId] : '';
+  } catch (_) { return ''; }
+}
+function rememberGuestLink(userId, url){
+  try {
+    const links = JSON.parse(localStorage.getItem(GUEST_LINK_CACHE_KEY) || '{}');
+    links[userId] = url;
+    localStorage.setItem(GUEST_LINK_CACHE_KEY, JSON.stringify(links));
+  } catch (_) {}
+}
+function forgetGuestLink(userId){
+  try {
+    const links = JSON.parse(localStorage.getItem(GUEST_LINK_CACHE_KEY) || '{}');
+    delete links[userId];
+    localStorage.setItem(GUEST_LINK_CACHE_KEY, JSON.stringify(links));
+  } catch (_) {}
+}
 function renderGuestAccess(){
   SETTINGS_DATA.guest_configuration ||= {users:{}, actions:{}, cameras:[]};
   const userSelect = document.getElementById('guestUserSelect');
@@ -1906,6 +1927,8 @@ function renderGuestAccess(){
   renderDeviceSetupType();
   actionSelect.innerHTML = Object.entries(GUEST_ACTION_LABELS).map(([id, label]) => `<option value="${id}">${escapeHtml(label)}</option>`).join('');
   const grantBox = document.getElementById('guestActionGrants');
+  const linkOutput = document.getElementById('guestLinkOutput');
+  if (linkOutput) linkOutput.value = readRememberedGuestLink(userSelect.value);
   const saved = SETTINGS_DATA.guest_configuration?.users?.[userSelect.value]?.actions || [];
   grantBox.innerHTML = Object.entries(GUEST_ACTION_LABELS).map(([id, label]) => `<label class="form-check"><input class="form-check-input guest-grant" type="checkbox" value="${id}" ${saved.includes(id) ? 'checked' : ''}><span class="form-check-label">${escapeHtml(label)}</span></label>`).join('');
   userSelect.onchange = renderGuestAccess;
@@ -1974,10 +1997,11 @@ async function runGuestAdmin(operation){
     if (operation === 'create_link'){
       const result = await guestAdminPost({operation, user_id:userId, actions});
       linkOutput.value = result.url;
-      status.textContent = 'Copy this link now. It is shown only once; rotate it if it is lost.';
+      rememberGuestLink(userId, result.url);
+      status.textContent = 'Link saved for this user in this browser. Copy and share it with them.';
     } else {
       await guestAdminPost({operation, user_id:userId, actions});
-      if (operation === 'revoke_link') linkOutput.value = '';
+      if (operation === 'revoke_link') { linkOutput.value = ''; forgetGuestLink(userId); }
       status.textContent = operation === 'revoke_link' ? 'Guest link revoked.' : 'User permissions saved.';
     }
     status.className = 'small mt-2 text-success';
@@ -3176,7 +3200,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       <div class="card settings-half" id="guestAccessCard">
         <div class="card-header">Guest links by user</div>
         <div class="card-body">
-          <p class="muted">Choose a user and grant only the actions they need. Guest links use your configured external HTTPS address, such as Home Assistant Cloud (Nabu Casa); they cannot use this internal HTTP address.</p>
+          <p class="muted">Choose a user and grant only the actions they need. Guest links use your configured external HTTPS address, such as Home Assistant Cloud (Nabu Casa); they cannot use this internal HTTP address. This browser remembers each user’s link until it is revoked or rotated.</p>
           <label class="form-label" for="guestUserSelect">User</label>
           <select class="form-select" id="guestUserSelect"></select>
           <div class="d-flex flex-wrap gap-3 mt-3" id="guestActionGrants"></div>

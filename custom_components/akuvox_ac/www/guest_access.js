@@ -41,9 +41,15 @@
   async function start() {
     try {
       let response;
-      const secret = decodeURIComponent(location.hash.slice(1));
-      if (secret) {
+      const fragmentSecret = decodeURIComponent(location.hash.slice(1));
+      let rememberedSecret = '';
+      try { rememberedSecret = sessionStorage.getItem('akuvox_guest_link_secret') || ''; } catch (_) {}
+      const secret = fragmentSecret || rememberedSecret;
+      if (fragmentSecret) {
+        try { sessionStorage.setItem('akuvox_guest_link_secret', fragmentSecret); } catch (_) {}
         history.replaceState(null, '', location.pathname + location.search);
+      }
+      if (secret) {
         response = await fetch(sessionUrl, {
           method: 'POST', credentials: 'same-origin',
           headers: {'Content-Type': 'application/json'},
@@ -53,7 +59,15 @@
         response = await fetch(sessionUrl, {credentials: 'same-origin'});
       }
       const result = await response.json();
-      if (!response.ok || !result.ok) throw new Error(result.error || 'This guest link is invalid or expired.');
+      if (!response.ok || !result.ok) {
+        if (response.status === 401) {
+          try { sessionStorage.removeItem('akuvox_guest_link_secret'); } catch (_) {}
+        }
+        throw new Error(result.error || 'This guest link is invalid or expired.');
+      }
+      if (secret) {
+        try { sessionStorage.setItem('akuvox_guest_link_secret', secret); } catch (_) {}
+      }
       render(result.actions);
     } catch (error) {
       setMessage(error.message || 'Unable to load guest access.', true);

@@ -130,7 +130,9 @@ def test_dashboard_fetch_uses_admin_session_for_guest_and_anpr_admin_apis():
 
 def test_guest_admin_api_accepts_the_admin_dashboard_session_header(monkeypatch):
     settings = SimpleNamespace(
-        data={"guest_users": {}, "guest_actions": {}, "anpr_cameras": {}},
+        data={"guest_users": {}, "guest_actions": {
+            "gate_open": {"action": "gate_open", "mode": "service", "service": "switch.turn_on", "entity_id": "switch.gate", "entry_id": "gate-entry"},
+        }, "anpr_cameras": {}},
         async_save=lambda: asyncio.sleep(0),
     )
     users = _UsersStore({"HA001": {"name": "Steve"}})
@@ -148,6 +150,7 @@ def test_guest_admin_api_accepts_the_admin_dashboard_session_header(monkeypatch)
         "settings_store": settings,
         "users_store": users,
         "dashboard_sessions": {token: session},
+        "gate-entry": {},
     }})
 
     class Request:
