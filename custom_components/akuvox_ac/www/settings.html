@@ -1917,6 +1917,7 @@ function renderGuestAccess(){
   const actionSelect = document.getElementById('guestConfigAction');
   if (!userSelect || !entrySelect || !anprSelect || !actionSelect) return;
   const selectedUserId = userSelect.value;
+  const selectedActionId = actionSelect.value;
   const users = Array.isArray(SETTINGS_DATA.registry_users) ? SETTINGS_DATA.registry_users : [];
   const devices = Array.isArray(DEVICES) ? DEVICES : [];
   userSelect.innerHTML = users.map(user => `<option value="${escapeHtml(user.id)}">${escapeHtml(user.name || user.id)}</option>`).join('');
@@ -1926,12 +1927,18 @@ function renderGuestAccess(){
   anprSelect.innerHTML = deviceOptions;
   renderDeviceSetupType();
   actionSelect.innerHTML = Object.entries(GUEST_ACTION_LABELS).map(([id, label]) => `<option value="${id}">${escapeHtml(label)}</option>`).join('');
+  if (Object.prototype.hasOwnProperty.call(GUEST_ACTION_LABELS, selectedActionId)) actionSelect.value = selectedActionId;
   const grantBox = document.getElementById('guestActionGrants');
   const linkOutput = document.getElementById('guestLinkOutput');
   if (linkOutput) linkOutput.value = readRememberedGuestLink(userSelect.value);
   const saved = SETTINGS_DATA.guest_configuration?.users?.[userSelect.value]?.actions || [];
   grantBox.innerHTML = Object.entries(GUEST_ACTION_LABELS).map(([id, label]) => `<label class="form-check"><input class="form-check-input guest-grant" type="checkbox" value="${id}" ${saved.includes(id) ? 'checked' : ''}><span class="form-check-label">${escapeHtml(label)}</span></label>`).join('');
   userSelect.onchange = renderGuestAccess;
+  document.getElementById('guestConfigMode').value = 'service';
+  document.getElementById('guestConfigEntry').value = entrySelect.options[0]?.value || '';
+  document.getElementById('guestConfigService').value = 'switch.turn_on';
+  document.getElementById('guestConfigEntity').value = '';
+  document.getElementById('guestConfigRelay').value = '1';
   const config = SETTINGS_DATA.guest_configuration?.actions?.[actionSelect.value];
   if (config){
     document.getElementById('guestConfigMode').value = config.mode || 'service';
