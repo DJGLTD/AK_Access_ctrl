@@ -128,7 +128,7 @@ def test_dashboard_fetch_uses_admin_session_for_guest_and_anpr_admin_apis():
     assert "pathname.indexOf('/api/akuvox_ac/anpr-history/') === 0" in rendered
 
 
-def test_guest_admin_api_accepts_the_admin_dashboard_session_header():
+def test_guest_admin_api_accepts_the_admin_dashboard_session_header(monkeypatch):
     settings = SimpleNamespace(
         data={"guest_users": {}, "guest_actions": {}, "anpr_cameras": {}},
         async_save=lambda: asyncio.sleep(0),
@@ -159,6 +159,7 @@ def test_guest_admin_api_accepts_the_admin_dashboard_session_header():
         async def json(self):
             return {"operation": "create_link", "user_id": "HA001", "actions": ["gate_open"]}
 
+    monkeypatch.setattr(http_module, "get_url", lambda *_args, **_kwargs: "https://example.ui.nabu.casa")
     response = asyncio.run(http_module.AkuvoxGuestAdmin().post(Request()))
 
     assert response["args"][0]["ok"] is True
