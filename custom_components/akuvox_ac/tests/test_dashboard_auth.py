@@ -176,6 +176,13 @@ def test_guest_user_selection_is_preserved_when_grants_are_rerendered():
     assert "userSelect.value = selectedUserId;" in settings_html
 
 
+def test_guest_action_selection_is_preserved_when_settings_rerender():
+    settings_html = (Path(__file__).parents[1] / "www" / "settings.html").read_text(encoding="utf-8")
+
+    assert "const selectedActionId = actionSelect.value;" in settings_html
+    assert "actionSelect.value = selectedActionId;" in settings_html
+
+
 def test_dashboard_post_views_use_dashboard_session_token_instead_of_signed_post():
     assert http_module.AkuvoxUISession.requires_auth is True
     assert http_module.AkuvoxUIView.requires_auth is False
