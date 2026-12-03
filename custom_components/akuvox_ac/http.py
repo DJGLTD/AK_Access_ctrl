@@ -8336,6 +8336,29 @@ class AkuvoxGuestAdmin(HomeAssistantView):
             profile = users_store.get(user_id, {}) if user_id else {}
             if not user_id or not isinstance(profile, dict) or not profile:
                 return web.json_response({"ok": False, "error": "known user id required"}, status=400)
+            if op == "create_link":
+                try:
+                    public_base = get_url(
+                        hass,
+                        allow_internal=False,
+                        allow_external=True,
+                        allow_cloud=True,
+                        allow_ip=False,
+                        prefer_external=True,
+                        prefer_cloud=True,
+                        require_ssl=True,
+                    ).rstrip("/")
+                    parsed_public_base = urlsplit(public_base)
+                    if parsed_public_base.scheme != "https" or not parsed_public_base.hostname:
+                        raise ValueError("A public HTTPS address is required")
+                except Exception:
+                    return web.json_response(
+                        {
+                            "ok": False,
+                            "error": "Configure a public external HTTPS address, such as Home Assistant Cloud (Nabu Casa), before creating guest links.",
+                        },
+                        status=400,
+                    )
             if op == "set_grants":
                 existing = users.get(user_id, {})
                 existing = existing if isinstance(existing, dict) else {}
@@ -8358,7 +8381,7 @@ class AkuvoxGuestAdmin(HomeAssistantView):
             users[user_id] = existing
             _invalidate_guest_sessions(root, user_id)
             await _save_guest_settings(settings)
-            return web.json_response({"ok": True, "url": f"/akuvox-ac/guest#{secret}"})
+            return web.json_response({"ok": True, "url": f"{public_base}/akuvox-ac/guest#{secret}"})
 
         if op == "set_action_config":
             config = sanitize_guest_action_config(payload.get("config"))

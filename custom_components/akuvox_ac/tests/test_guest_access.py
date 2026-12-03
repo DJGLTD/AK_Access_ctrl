@@ -238,6 +238,7 @@ def test_guest_link_secret_can_be_verified_without_persisting_plaintext(monkeypa
             return {"operation": "create_link", "user_id": "HA001", "actions": ["gate_open"]}
 
     monkeypatch.setattr(http_module, "_request_can_manage_dashboard_access", lambda *_: True)
+    monkeypatch.setattr(http_module, "get_url", lambda *_args, **_kwargs: "https://example.ui.nabu.casa")
     response = asyncio.run(http_module.AkuvoxGuestAdmin().post(Request()))
     body = response["args"][0]
     secret = body["url"].split("#", 1)[1]
@@ -246,6 +247,30 @@ def test_guest_link_secret_can_be_verified_without_persisting_plaintext(monkeypa
     assert settings.data["guest_users"]["HA001"]["secret_hash"] != secret
     assert verify_guest_secret(secret, settings.data["guest_users"]["HA001"]["secret_hash"])
     assert settings.data["guest_users"]["HA001"]["actions"] == ["gate_open"]
+    assert body["url"].startswith("https://example.ui.nabu.casa/akuvox-ac/guest#")
+    assert body["url"].count("#") == 1
+
+
+def test_guest_link_requires_configured_public_https_before_rotating(monkeypatch):
+    settings = SimpleNamespace(data={"guest_users": {}, "guest_actions": {}, "anpr_cameras": {}}, saved=0)
+    settings.async_save = lambda: setattr(settings, "saved", settings.saved + 1) or asyncio.sleep(0)
+    users = SimpleNamespace(get=lambda user_id, default=None: {"name": "Steve"} if user_id == "HA001" else default)
+    hass = SimpleNamespace(data={"akuvox_ac": {"settings_store": settings, "users_store": users}})
+
+    class Request:
+        app = {"hass": hass}
+        headers = {}
+
+        async def json(self):
+            return {"operation": "create_link", "user_id": "HA001", "actions": ["gate_open"]}
+
+    monkeypatch.setattr(http_module, "_request_can_manage_dashboard_access", lambda *_: True)
+    monkeypatch.setattr(http_module, "get_url", lambda *_args, **_kwargs: "http://10.30.0.234:8123")
+    response = asyncio.run(http_module.AkuvoxGuestAdmin().post(Request()))
+    assert response["kwargs"]["status"] == 400
+    assert "external HTTPS" in response["args"][0]["error"]
+    assert settings.data["guest_users"] == {}
+    assert settings.saved == 0
 
 
 def test_hikvision_camera_credentials_are_digest_only_at_rest(monkeypatch):
@@ -540,6 +565,9 @@ def test_guest_and_dashboard_control_pages_are_wired_without_exposing_secrets():
     assert '/api/akuvox_ac/guest/session' in guest_js
     assert "history.replaceState" in guest_js
     assert 'id="guestAccessCard"' in settings_html
+    assert 'id="guestActionConfigCard"' in settings_html
+    assert "Configure each action once for everyone" in settings_html
+    assert "Guest links use your configured external HTTPS address" in settings_html
     assert "guestCreateLinkBtn" in settings_html
     assert "anprCreateBtn" in settings_html
     assert 'id="dashboardGuestControls"' in dashboard_html
