@@ -193,6 +193,32 @@ def test_action_configuration_requires_scoped_entry_and_domain_safe_entity():
     }) is None
 
 
+def test_guest_action_response_includes_state_for_paired_lighting_controls():
+    actions = {
+        "external_lights_on": {
+            "action": "external_lights_on", "mode": "service",
+            "service": "switch.turn_on", "entity_id": "switch.outside_lights",
+            "entry_id": "gate-entry",
+        },
+        "external_lights_off": {
+            "action": "external_lights_off", "mode": "service",
+            "service": "switch.turn_off", "entity_id": "switch.outside_lights",
+            "entry_id": "gate-entry",
+        },
+    }
+    settings = SimpleNamespace(data={"guest_actions": actions})
+    hass = SimpleNamespace(states=SimpleNamespace(get=lambda entity_id: SimpleNamespace(state="on")))
+
+    response = http_module._guest_action_response(
+        set(actions), hass=hass, settings=settings
+    )
+
+    assert response["external_lights_state"] == "on"
+    assert http_module._guest_action_response(
+        {"external_lights_on"}, hass=hass, settings=settings
+    )["external_lights_state"] is None
+
+
 def test_camera_source_ip_is_validated():
     assert normalize_ip_address("192.168.1.20") == "192.168.1.20"
     assert normalize_ip_address("") == ""
@@ -601,6 +627,11 @@ def test_guest_and_dashboard_control_pages_are_wired_without_exposing_secrets():
     assert "akuvox_guest_links_by_user" in settings_html
     assert "guestCreateLinkBtn" in settings_html
     assert "anprCreateBtn" in settings_html
+    assert "hasLightsOn && hasLightsOff" in guest_js
+    assert "Outside lights are ON — tap to turn off" in guest_js
+    assert "Outside lights are OFF — tap to turn on" in guest_js
+    assert "external_lights_state" in guest_js
+    assert 'button.lights-toggle[data-lights-state="on"]' in guest_html
     assert 'id="dashboardGuestControls"' in dashboard_html
     assert "renderGuestControls(state.guest_controls)" in dashboard_html
     assert "localStorage" not in guest_js

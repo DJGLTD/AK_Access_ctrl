@@ -9,24 +9,51 @@
     message.classList.toggle('error', error);
   }
 
-  function render(actions) {
+  function render(actions, initialLightsState = null) {
     controls.replaceChildren();
-    for (const item of actions || []) {
+    let lightsState = ['on', 'off'].includes(initialLightsState) ? initialLightsState : null;
+
+    function addActionButton(item, {isLights = false} = {}) {
       const button = document.createElement('button');
       button.type = 'button';
-      button.textContent = item.label;
+      button.className = isLights ? 'lights-toggle' : '';
+      button.setAttribute('aria-live', isLights ? 'polite' : 'off');
+      const updateLightsButton = () => {
+        button.dataset.lightsState = lightsState || 'unknown';
+        button.setAttribute('aria-pressed', lightsState === 'on' ? 'true' : 'false');
+        button.textContent = lightsState === 'on'
+          ? 'Outside lights are ON — tap to turn off'
+          : lightsState === 'off'
+            ? 'Outside lights are OFF — tap to turn on'
+            : 'Outside lights state unavailable — tap to turn on';
+      };
+      if (isLights) updateLightsButton();
+      else button.textContent = item.label;
       button.addEventListener('click', async () => {
         button.disabled = true;
-        setMessage('Sending request…');
+        const actionId = isLights
+          ? (lightsState === 'on' ? 'external_lights_off' : 'external_lights_on')
+          : item.id;
+        setMessage(isLights
+          ? `Turning outside lights ${actionId === 'external_lights_on' ? 'on' : 'off'}…`
+          : 'Sending request…');
         try {
           const response = await fetch(actionUrl, {
             method: 'POST', credentials: 'same-origin',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({action: item.id})
+            body: JSON.stringify({action: actionId})
           });
           const result = await response.json();
           if (!response.ok || !result.ok) throw new Error(result.error || 'Action failed');
-          setMessage('Request completed.');
+          if (isLights && ['on', 'off'].includes(result.external_lights_state)) {
+            lightsState = result.external_lights_state;
+            updateLightsButton();
+            setMessage(`Outside lights are now ${lightsState}.`);
+          } else if (isLights) {
+            setMessage('Light request completed, but Home Assistant did not report the new state.');
+          } else {
+            setMessage('Request completed.');
+          }
         } catch (error) {
           setMessage(error.message || 'Action failed.', true);
         } finally {
@@ -35,7 +62,17 @@
       });
       controls.append(button);
     }
-    setMessage(actions?.length ? 'Choose an action.' : 'No controls are enabled for this link.', !actions?.length);
+
+    const available = Array.isArray(actions) ? actions : [];
+    const hasLightsOn = available.some(item => item?.id === 'external_lights_on');
+    const hasLightsOff = available.some(item => item?.id === 'external_lights_off');
+    const hasLightsToggle = hasLightsOn && hasLightsOff;
+    if (hasLightsToggle) addActionButton({id:'external_lights_on'}, {isLights:true});
+    for (const item of available) {
+      if (hasLightsToggle && ['external_lights_on', 'external_lights_off'].includes(item?.id)) continue;
+      addActionButton(item);
+    }
+    setMessage(available.length ? 'Choose an action.' : 'No controls are enabled for this link.', !available.length);
   }
 
   async function start() {
@@ -68,7 +105,7 @@
       if (secret) {
         try { sessionStorage.setItem('akuvox_guest_link_secret', secret); } catch (_) {}
       }
-      render(result.actions);
+      render(result.actions, result.external_lights_state);
     } catch (error) {
       setMessage(error.message || 'Unable to load guest access.', true);
     }

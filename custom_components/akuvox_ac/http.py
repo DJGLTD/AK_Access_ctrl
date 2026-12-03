@@ -8083,14 +8083,50 @@ def _hikvision_digest_challenge(root: Dict[str, Any], camera_id: str, remote_ip:
     return response
 
 
-def _guest_action_response(actions: Set[str]) -> Dict[str, Any]:
-    return {
+def _guest_external_lights_state(
+    hass: HomeAssistant, settings: Any, actions: Set[str]
+) -> Optional[str]:
+    if not {"external_lights_on", "external_lights_off"}.issubset(actions):
+        return None
+    configured = getattr(settings, "data", {}).get("guest_actions", {})
+    turn_on = sanitize_guest_action_config(configured.get("external_lights_on"))
+    turn_off = sanitize_guest_action_config(configured.get("external_lights_off"))
+    if not turn_on or not turn_off or turn_on.get("mode") != "service" or turn_off.get("mode") != "service":
+        return None
+    on_service = turn_on.get("service", "").split(".", 1)
+    off_service = turn_off.get("service", "").split(".", 1)
+    entity_id = turn_on.get("entity_id", "")
+    if (
+        len(on_service) != 2
+        or len(off_service) != 2
+        or on_service[0] not in {"light", "switch"}
+        or on_service[0] != off_service[0]
+        or on_service[1] != "turn_on"
+        or off_service[1] != "turn_off"
+        or entity_id != turn_off.get("entity_id")
+    ):
+        return None
+    try:
+        state = hass.states.get(entity_id)
+    except Exception:
+        return None
+    value = str(getattr(state, "state", "") or "").strip().lower()
+    return value if value in {"on", "off"} else None
+
+
+def _guest_action_response(
+    actions: Set[str], *, hass: Optional[HomeAssistant] = None, settings: Any = None
+) -> Dict[str, Any]:
+    response = {
         "ok": True,
         "actions": [
             {"id": action, "label": GUEST_ACTION_LABELS[action]}
             for action in sorted(actions)
         ],
     }
+    if hass is not None and settings is not None:
+        response["external_lights_state"] = _guest_external_lights_state(hass, settings, actions)
+    return response
 
 
 def _guest_user_is_active(profile: Any) -> bool:
@@ -8496,7 +8532,7 @@ class AkuvoxGuestSession(HomeAssistantView):
             return web.json_response({"ok": False, "error": "guest link revoked"}, status=401)
         grants &= normalize_guest_grants(current_user.get("actions"))
         grants = {item for item in grants if item in settings.data["guest_actions"]}
-        response = web.json_response(_guest_action_response(grants))
+        response = web.json_response(_guest_action_response(grants, hass=hass, settings=settings))
         response.headers["Cache-Control"] = "no-store"
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
@@ -8567,7 +8603,7 @@ class AkuvoxGuestSession(HomeAssistantView):
             "last_actions": [],
         }
         root["guest_sessions"] = sessions
-        response = web.json_response(_guest_action_response(grants))
+        response = web.json_response(_guest_action_response(grants, hass=hass, settings=settings))
         response.set_cookie(
             "akuvox_guest_session",
             raw_session,
@@ -8632,7 +8668,11 @@ class AkuvoxGuestAction(HomeAssistantView):
             return web.json_response({"ok": False, "error": "action could not be completed"}, status=502)
         previous.append(time.time())
         session["last_actions"] = previous
-        return web.json_response({"ok": True})
+        response = {"ok": True}
+        lights_state = _guest_external_lights_state(hass, settings, allowed)
+        if lights_state is not None:
+            response["external_lights_state"] = lights_state
+        return web.json_response(response)
 
 
 class AkuvoxHikvisionANPR(HomeAssistantView):
