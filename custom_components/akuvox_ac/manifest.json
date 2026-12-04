@@ -1,7 +1,7 @@
 {
   "domain": "akuvox_ac",
   "name": "Akuvox Access Control",
-  "version": "4.6.5",
+  "version": "4.6.6",
   "codeowners": [
     "@you"
   ],
