@@ -738,7 +738,7 @@ def test_guest_and_dashboard_control_pages_are_wired_without_exposing_secrets():
     settings_html = (www / "settings.html").read_text(encoding="utf-8")
     dashboard_html = (www / "index.html").read_text(encoding="utf-8")
     assert '/api/akuvox_ac/guest/session' in guest_js
-    assert "history.replaceState" in guest_js
+    assert "history.replaceState" not in guest_js
     assert "sessionStorage.getItem('akuvox_guest_link_secret')" in guest_js
     assert "sessionStorage.setItem('akuvox_guest_link_secret', fragment)" in guest_js
     assert 'id="guestAccessCard"' in settings_html
