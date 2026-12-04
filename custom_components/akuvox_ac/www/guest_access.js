@@ -1,6 +1,8 @@
 (() => {
   const controls = document.getElementById('controls');
   const message = document.getElementById('message');
+  const messageText = document.getElementById('messageText');
+  const accessDenied = document.getElementById('accessDenied');
   const pageTitle = document.getElementById('guestPageTitle');
   const greeting = document.getElementById('guestGreeting');
   const sessionUrl = '/api/akuvox_ac/guest/session';
@@ -18,10 +20,32 @@
   let gateButton = null;
   let lightsButton = null;
   let busy = false;
+  let messageTimer = null;
 
   function setMessage(text, error = false) {
-    message.textContent = text;
+    window.clearTimeout(messageTimer);
+    messageText.textContent = text;
     message.classList.toggle('error', error);
+    message.hidden = false;
+    messageTimer = window.setTimeout(() => { message.hidden = true; }, 5000);
+  }
+
+  function showAccessDenied() {
+    window.clearTimeout(messageTimer);
+    message.hidden = true;
+    controls.replaceChildren();
+    accessDenied.hidden = false;
+  }
+
+  function actionConfirmation(actionId) {
+    return ({
+      gate_open: 'Gate opened',
+      gate_close: 'Gate closed',
+      gate_hold_open: 'Gate held open',
+      pedestrian_open: 'Pedestrian gate opened',
+      external_lights_on: 'Outside lights turned on',
+      external_lights_off: 'Outside lights turned off',
+    })[actionId] || 'Action completed';
   }
 
   function updateGreeting(userName) {
@@ -85,6 +109,7 @@
     try {
       const response = await fetch(sessionUrl, {credentials:'same-origin', cache:'no-store'});
       const result = await response.json();
+      if (response.status === 401 || response.status === 403) { showAccessDenied(); return; }
       if (response.ok && result.ok) applyStates(result);
     } catch (_) {}
   }
@@ -123,11 +148,6 @@
         : isGate
           ? (gateState === 'open' ? 'gate_close' : 'gate_open')
           : item.id;
-      setMessage(isLights
-        ? `Turning outside lights ${actionId.endsWith('_on') ? 'on' : 'off'}…`
-        : isGate
-          ? `${gateState === 'open' ? 'Closing' : 'Opening'} the gate…`
-          : 'Sending request…');
       try {
         const response = await fetch(actionUrl, {
           method:'POST', credentials:'same-origin', cache:'no-store',
@@ -135,18 +155,13 @@
           body:JSON.stringify({action:actionId})
         });
         const result = await response.json();
+        if (response.status === 401 || response.status === 403) { showAccessDenied(); return; }
         if (!response.ok || !result.ok) throw new Error(result.error || 'Action failed');
         applyStates(result);
-        if (isLights) {
-          setMessage(['on', 'off'].includes(lightsState)
-            ? `Outside lights are now ${lightsState}.`
-            : 'Light request completed, but Home Assistant did not report the new state.');
-        } else {
-          setMessage('Request completed.');
-          window.setTimeout(refreshStates, 700);
-        }
+        setMessage(actionConfirmation(actionId));
+        if (!isLights) window.setTimeout(refreshStates, 700);
       } catch (error) {
-        setMessage(error.message || 'Action failed.', true);
+        setMessage(error.message === 'guest session expired' ? 'Access denied' : error.message || 'Action failed.', true);
       } finally {
         busy = false;
         updateGateButton();
@@ -176,7 +191,7 @@
     }
     updateGateButton();
     updateLightsButton();
-    setMessage(available.length ? 'Choose an action.' : 'No controls are enabled for this link.', !available.length);
+    if (!available.length) showAccessDenied();
   }
 
   async function start() {
@@ -204,10 +219,14 @@
       }
       const result = await response.json();
       if (!response.ok || !result.ok) {
-        if (response.status === 401) {
-          try { sessionStorage.removeItem('akuvox_guest_link_secret'); } catch (_) {}
+        if (response.status === 401 || response.status === 403) {
+          if (response.status === 401 && result.error !== 'guest session expired') {
+            try { sessionStorage.removeItem('akuvox_guest_link_secret'); } catch (_) {}
+          }
+          showAccessDenied();
+          return;
         }
-        throw new Error(result.error || 'This guest link is invalid or expired.');
+        throw new Error(result.error || 'Access denied');
       }
       if (credential) {
         try { sessionStorage.setItem('akuvox_guest_link_secret', credential); } catch (_) {}
@@ -220,8 +239,16 @@
       render(result.actions, result.external_lights_state, result.gate_state);
       window.setInterval(refreshStates, 3000);
     } catch (error) {
-      setMessage(error.message || 'Unable to load guest access.', true);
+      if (error.message === 'guest session expired' || error.message === 'invalid guest link' || error.message === 'guest link revoked') {
+        showAccessDenied();
+      } else {
+        setMessage(error.message || 'Access denied', true);
+      }
     }
   }
+  document.getElementById('messageClose')?.addEventListener('click', () => {
+    window.clearTimeout(messageTimer);
+    message.hidden = true;
+  });
   start();
 })();
