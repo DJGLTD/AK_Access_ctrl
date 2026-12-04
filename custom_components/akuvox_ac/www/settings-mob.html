@@ -585,6 +585,50 @@ async function anprAdminPost(body){
   return result;
 }
 
+async function saveGuestGateStateSensor(){
+  const entityId = document.getElementById('guestGateStateEntity')?.value.trim() || '';
+  const status = document.getElementById('guestGateStateStatus');
+  try {
+    await anprAdminPost({operation:'set_gate_state_sensor', entity_id:entityId});
+    SETTINGS_DATA.guest_configuration ||= {};
+    SETTINGS_DATA.guest_configuration.gate_state_entity = entityId;
+    status.textContent = entityId ? 'Gate sensor saved. On means open; off means closed.' : 'Gate sensor removed.';
+    status.className = 'small mt-2 text-success';
+  } catch (error) {
+    status.textContent = error.message || 'Unable to save the gate sensor.';
+    status.className = 'small mt-2 text-danger';
+  }
+}
+
+async function saveGuestPageTitle(){
+  const title = document.getElementById('guestPageTitleInput')?.value.trim() || '';
+  const status = document.getElementById('guestPageTitleStatus');
+  try {
+    await anprAdminPost({operation:'set_guest_page_title', title});
+    SETTINGS_DATA.guest_configuration ||= {};
+    SETTINGS_DATA.guest_configuration.page_title = title || 'Guest access';
+    status.textContent = 'Guest page title saved.';
+    status.className = 'small mt-2 text-success';
+  } catch (error) {
+    status.textContent = error.message || 'Unable to save the title.';
+    status.className = 'small mt-2 text-danger';
+  }
+}
+
+async function resetGuestIpLockouts(){
+  if (!window.confirm('Clear all guest link IP lockouts?')) return;
+  const status = document.getElementById('guestLockoutStatus');
+  try {
+    await anprAdminPost({operation:'reset_guest_lockouts'});
+    SETTINGS_DATA.guest_configuration.active_ip_lockouts = 0;
+    status.textContent = 'All guest link IP lockouts cleared.';
+    status.className = 'small mt-2 text-success';
+  } catch (error) {
+    status.textContent = error.message || 'Unable to clear IP lockouts.';
+    status.className = 'small mt-2 text-danger';
+  }
+}
+
 function renderAnprCameraList(){
   const host = document.getElementById('anprCameraList');
   if (!host) return;
@@ -2682,6 +2726,12 @@ async function loadData(){
     SETTINGS_DATA.guest_configuration = settingsResp?.guest_configuration && typeof settingsResp.guest_configuration === 'object'
       ? settingsResp.guest_configuration
       : {users:{}, actions:{}, cameras:[]};
+    const gateSensorInput = document.getElementById('guestGateStateEntity');
+    if (gateSensorInput) gateSensorInput.value = SETTINGS_DATA.guest_configuration.gate_state_entity || '';
+    const pageTitleInput = document.getElementById('guestPageTitleInput');
+    if (pageTitleInput) pageTitleInput.value = SETTINGS_DATA.guest_configuration.page_title || 'Guest access';
+    const lockoutStatus = document.getElementById('guestLockoutStatus');
+    if (lockoutStatus) lockoutStatus.textContent = `${Number(SETTINGS_DATA.guest_configuration.active_ip_lockouts || 0)} IP addresses currently locked out.`;
     const rawSchedules = settingsResp?.schedules;
     if (rawSchedules && typeof rawSchedules === 'object'){
       SCHEDULES = {};
@@ -2730,6 +2780,9 @@ async function loadData(){
 document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('deviceSetupType')?.addEventListener('change', renderDeviceSetupType);
   document.getElementById('anprCreateBtn')?.addEventListener('click', createAnprCamera);
+  document.getElementById('guestSaveGateStateBtn')?.addEventListener('click', saveGuestGateStateSensor);
+  document.getElementById('guestSavePageTitleBtn')?.addEventListener('click', saveGuestPageTitle);
+  document.getElementById('guestResetLockoutsBtn')?.addEventListener('click', resetGuestIpLockouts);
   const diagnosticsBtn = document.getElementById('openDiagnosticsBtn');
   if (diagnosticsBtn) {
     diagnosticsBtn.href = buildHref('diagnostics');
@@ -3070,6 +3123,28 @@ document.addEventListener('DOMContentLoaded', async () => {
       </div>
       <div id="anprStatus" class="small mt-2 muted" role="status"></div>
       <div id="anprCameraList" class="mt-2"></div>
+    </div>
+  </div>
+
+  <div class="card mt-3">
+    <div class="card-header text-white">Guest link settings</div>
+    <div class="card-body">
+      <label class="form-label" for="guestPageTitleInput">Public page title</label>
+      <input class="form-control" id="guestPageTitleInput" maxlength="100" placeholder="Guest access" autocomplete="off">
+      <div class="muted small mt-1">Shown above the guest-specific greeting.</div>
+      <button class="btn btn-outline-info mt-2" id="guestSavePageTitleBtn" type="button">Save page title</button>
+      <div id="guestPageTitleStatus" class="small mt-2 muted" role="status"></div>
+      <div class="d-flex flex-wrap align-items-center gap-2 mt-3">
+        <span id="guestLockoutStatus" class="small muted" role="status"></span>
+        <button class="btn btn-outline-warning btn-sm" id="guestResetLockoutsBtn" type="button">Reset IP lockouts</button>
+      </div>
+      <hr>
+      <h3 class="h6">Gate open sensor</h3>
+      <p class="muted small">Set the Home Assistant entity that tells guest links whether the gate is open. For this setup, <code>switch.close_gate</code> is on when open and off when closed. The guest page will use one button to open or close the gate.</p>
+      <label class="form-label" for="guestGateStateEntity">Gate state entity</label>
+      <input class="form-control" id="guestGateStateEntity" placeholder="switch.close_gate" autocomplete="off">
+      <button class="btn btn-outline-info mt-2" id="guestSaveGateStateBtn" type="button">Save gate sensor</button>
+      <div id="guestGateStateStatus" class="small mt-2 muted" role="status"></div>
     </div>
   </div>
 

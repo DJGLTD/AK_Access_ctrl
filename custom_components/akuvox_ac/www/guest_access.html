@@ -17,13 +17,17 @@
     button.lights-toggle[data-lights-state="on"]{background:linear-gradient(145deg,#123d32,#0b2c26);border-color:#31c17b}
     button.lights-toggle[data-lights-state="off"]{background:linear-gradient(145deg,#153f75,#0d2850);border-color:#3d88c7}
     button.lights-toggle[data-lights-state="unknown"]{background:linear-gradient(145deg,#443b1d,#302913);border-color:#d3a52b}
+    button.gate-toggle[data-gate-state="open"]{background:linear-gradient(145deg,#512923,#351a19);border-color:#e36d62}
+    button.gate-toggle[data-gate-state="closed"]{background:linear-gradient(145deg,#123d32,#0b2c26);border-color:#31c17b}
+    button.gate-toggle[data-gate-state="unknown"]{background:linear-gradient(145deg,#443b1d,#302913);border-color:#d3a52b}
     button:disabled{opacity:.55;cursor:wait}.message{min-height:1.5rem;margin-top:1rem;color:#ffcf68}.message.error{color:#ff9e9e}
     @media(max-width:340px){.controls{grid-template-columns:1fr}button{min-height:112px}}
   </style>
 </head>
 <body>
   <main>
-    <h1>Guest access</h1>
+    <h1 id="guestPageTitle">Guest access</h1>
+    <p id="guestGreeting" class="muted">Good morning</p>
     <p class="muted">Choose an action your host has enabled for you.</p>
     <div id="controls" class="controls" aria-live="polite"></div>
     <p id="message" class="message" role="status">Checking your access…</p>
