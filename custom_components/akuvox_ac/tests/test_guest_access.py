@@ -271,11 +271,13 @@ def test_guest_link_is_retrievable_to_admins_but_not_exposed_in_settings(monkeyp
     monkeypatch.setattr(http_module, "get_url", lambda *_args, **_kwargs: "https://example.ui.nabu.casa")
     response = asyncio.run(http_module.AkuvoxGuestAdmin().post(Request()))
     body = response["args"][0]
-    secret = body["url"].split("#", 1)[1]
+    user_key, secret = body["url"].split("#", 1)[1].split(".", 1)
 
     assert settings.saved == 1
     assert settings.data["guest_users"]["HA001"]["secret_hash"] != secret
     assert settings.data["guest_users"]["HA001"]["secret"] == secret
+    assert settings.data["guest_users"]["HA001"]["user_key"] == user_key
+    assert verify_guest_secret(user_key, settings.data["guest_users"]["HA001"]["user_hash"])
     assert verify_guest_secret(secret, settings.data["guest_users"]["HA001"]["secret_hash"])
     assert settings.data["guest_users"]["HA001"]["actions"] == ["gate_open"]
     assert body["url"].startswith("https://example.ui.nabu.casa/akuvox-ac/guest#")
@@ -290,6 +292,33 @@ def test_guest_link_is_retrievable_to_admins_but_not_exposed_in_settings(monkeyp
 
     retrieved = asyncio.run(http_module.AkuvoxGuestAdmin().post(GetLinkRequest()))["args"][0]
     assert retrieved == {"ok": True, "available": True, "url": body["url"]}
+
+
+def test_guest_link_uses_two_independent_long_secrets(monkeypatch):
+    settings = SimpleNamespace(data={"guest_users": {"HA001": {"enabled": True}}, "guest_actions": {
+        "gate_open": {"action":"gate_open", "mode":"service", "service":"switch.turn_on", "entity_id":"switch.gate", "entry_id":"gate-entry"},
+    }, "anpr_cameras": {}}, async_save=lambda: asyncio.sleep(0))
+    users = SimpleNamespace(get=lambda *_args, **_kwargs: {"name":"Debs"})
+    hass = SimpleNamespace(data={"akuvox_ac": {"settings_store":settings, "users_store":users, "gate-entry":{}}})
+    class Request:
+        app = {"hass":hass}
+        headers = {}
+        async def json(self): return {"operation":"create_link", "user_id":"HA001", "actions":["gate_open"]}
+    monkeypatch.setattr(http_module, "_request_can_manage_dashboard_access", lambda *_: True)
+    monkeypatch.setattr(http_module, "get_url", lambda *_args, **_kwargs: "https://example.ui.nabu.casa")
+    result = asyncio.run(http_module.AkuvoxGuestAdmin().post(Request()))["args"][0]
+    user_key, secret = result["url"].split("#", 1)[1].split(".", 1)
+    assert len(user_key) == len(secret) == 43
+    assert user_key != secret
+    assert settings.data["guest_users"]["HA001"]["user_hash"] == hash_guest_secret(user_key)
+    assert settings.data["guest_users"]["HA001"]["secret_hash"] == hash_guest_secret(secret)
+
+
+def test_guest_gate_sensor_maps_on_to_open_and_off_to_closed():
+    settings = SimpleNamespace(data={"guest_gate_state_entity":"switch.close_gate", "guest_actions":{}})
+    for raw, expected in (("on", "open"), ("off", "closed"), ("unavailable", None)):
+        hass = SimpleNamespace(states=SimpleNamespace(get=lambda _entity, value=raw: SimpleNamespace(state=value)))
+        assert http_module._guest_gate_state(hass, settings) == expected
 
 
 def test_guest_link_retrieval_requires_admin(monkeypatch):
@@ -342,11 +371,12 @@ def test_replacing_guest_link_revokes_old_secret_and_sessions(monkeypatch):
     Request.operation = "create_link"
     response = asyncio.run(http_module.AkuvoxGuestAdmin().post(Request()))
     body = response["args"][0]
-    new_secret = body["url"].split("#", 1)[1]
+    new_user_key, new_secret = body["url"].split("#", 1)[1].split(".", 1)
 
     assert settings.saved == 1
     assert not verify_guest_secret(old_secret, settings.data["guest_users"]["HA001"]["secret_hash"])
     assert verify_guest_secret(new_secret, settings.data["guest_users"]["HA001"]["secret_hash"])
+    assert verify_guest_secret(new_user_key, settings.data["guest_users"]["HA001"]["user_hash"])
     assert "active-session" not in root["guest_sessions"]
 
 
@@ -483,7 +513,7 @@ def test_guest_action_enforces_origin_and_runs_only_granted_action(monkeypatch):
             return default
 
     response = asyncio.run(http_module.AkuvoxGuestAction().post(Request()))
-    assert response["args"][0] == {"ok": True}
+    assert response["args"][0] == {"ok": True, "gate_state": None}
     assert calls[0]["triggered_by_id"] == "HA001"
     assert calls[0]["event_label"] == "Steve opened the gate"
 
@@ -710,7 +740,7 @@ def test_guest_and_dashboard_control_pages_are_wired_without_exposing_secrets():
     assert '/api/akuvox_ac/guest/session' in guest_js
     assert "history.replaceState" in guest_js
     assert "sessionStorage.getItem('akuvox_guest_link_secret')" in guest_js
-    assert "sessionStorage.setItem('akuvox_guest_link_secret', secret)" in guest_js
+    assert "sessionStorage.setItem('akuvox_guest_link_secret', fragment)" in guest_js
     assert 'id="guestAccessCard"' in settings_html
     assert 'id="guestActionConfigCard"' in settings_html
     assert "Configure each action once for everyone" in settings_html
@@ -720,13 +750,25 @@ def test_guest_and_dashboard_control_pages_are_wired_without_exposing_secrets():
     assert "anprCreateBtn" in settings_html
     assert "refreshSelectedGuestLink" in settings_html
     assert "operation:'get_link'" in settings_html
-    assert "hasLightsOn && hasLightsOff" in guest_js
+    assert 'id="guestPageTitleInput"' in settings_html
+    assert 'id="guestResetLockoutsBtn"' in settings_html
+    assert 'id="guestGateStateEntity"' in settings_html
+    mobile_settings = (www / "settings-mob.html").read_text(encoding="utf-8")
+    assert 'id="guestGateStateEntity"' in mobile_settings
+    assert 'id="guestPageTitleInput"' in mobile_settings
+    assert 'id="guestResetLockoutsBtn"' in mobile_settings
+    assert "hasLightsToggle" in guest_js
     assert "Outside lights" in guest_js
     assert "lightsState === 'on' ? 'ON'" in guest_js
     assert "Open gate" in guest_js
     assert "Hold gate open" in guest_js
     assert "Pedestrian gate" in guest_js
     assert "Close gate" in guest_js
+    assert "hasGateToggle" in guest_js
+    assert "gate_state" in guest_js
+    assert "user_hash" in guest_js
+    assert 'id="guestGreeting"' in guest_html
+    assert 'id="guestPageTitle"' in guest_html
     assert "external_lights_state" in guest_js
     assert 'button.lights-toggle[data-lights-state="on"]' in guest_html
     assert "grid-template-columns:repeat(2,minmax(0,1fr))" in guest_html
@@ -739,6 +781,57 @@ def test_guest_and_dashboard_control_pages_are_wired_without_exposing_secrets():
         "action": "gate_close", "service": "homeassistant.turn_off",
         "entity_id": "switch.gate", "entry_id": "gate-entry",
     }) is None
+
+
+def test_guest_link_lockout_starts_after_five_failures_and_can_be_reset():
+    settings = SimpleNamespace(data={"guest_ip_lockouts":{}}, async_save=lambda: asyncio.sleep(0))
+    ip_digest = hashlib.sha256(b"192.0.2.44").hexdigest()
+    async def exercise():
+        for _ in range(4):
+            assert await http_module._record_guest_link_failure(settings, ip_digest, 1000) is True
+        assert settings.data["guest_ip_lockouts"][ip_digest]["locked_until"] == 0
+        assert await http_module._record_guest_link_failure(settings, ip_digest, 1000) is True
+        return settings.data["guest_ip_lockouts"][ip_digest]["locked_until"]
+    assert asyncio.run(exercise()) == 2800
+    assert list(settings.data["guest_ip_lockouts"]) == [hashlib.sha256(b"192.0.2.44").hexdigest()]
+    assert "192.0.2.44" not in str(settings.data)
+    settings.data["guest_ip_lockouts"].clear()
+    assert not settings.data["guest_ip_lockouts"]
+
+
+def test_guest_link_lockout_blocks_correct_link_until_admin_reset(monkeypatch):
+    user_key, secret = "U" * 43, "S" * 43
+    settings = SimpleNamespace(data={"guest_users":{"HA001":{
+        "enabled":True, "user_hash":hash_guest_secret(user_key), "secret_hash":hash_guest_secret(secret), "actions":["gate_open"],
+    }}, "guest_actions":{"gate_open":{"action":"gate_open", "mode":"service", "service":"switch.turn_on", "entity_id":"switch.gate", "entry_id":"gate-entry"}}, "guest_ip_lockouts":{}}, async_save=lambda: asyncio.sleep(0))
+    users = SimpleNamespace(get=lambda *_args, **_kwargs: {"name":"Debs"})
+    hass = SimpleNamespace(data={"akuvox_ac":{"settings_store":settings, "users_store":users}})
+    class Response:
+        def __init__(self, payload, status=200): self.payload, self.status, self.headers = payload, status, {}
+        def set_cookie(self, *_args, **_kwargs): pass
+    monkeypatch.setattr(http_module.web, "json_response", lambda payload, status=200: Response(payload, status))
+    class Request:
+        app = {"hass":hass}
+        secure = True
+        remote = "192.0.2.88"
+        body = {}
+        async def json(self): return self.body
+    request = Request()
+    async def attempt():
+        for _ in range(5):
+            request.body = {"user_hash":"wrong", "secret":"wrong"}
+            assert (await http_module.AkuvoxGuestSession().post(request)).status == 401
+        request.body = {"user_hash":user_key, "secret":secret}
+        assert (await http_module.AkuvoxGuestSession().post(request)).status == 429
+        class AdminRequest:
+            app = {"hass":hass}
+            headers = {}
+            async def json(self): return {"operation":"reset_guest_lockouts"}
+        monkeypatch.setattr(http_module, "_request_can_manage_dashboard_access", lambda *_: True)
+        reset = await http_module.AkuvoxGuestAdmin().post(AdminRequest())
+        assert reset.payload == {"ok":True}
+        assert (await http_module.AkuvoxGuestSession().post(request)).status == 200
+    asyncio.run(attempt())
 
 
 def test_mobile_user_editor_has_per_user_guest_access_controls_without_secret_api_fields():

@@ -5905,8 +5905,24 @@ class AkuvoxUISettings(HomeAssistantView):
             can_manage=_request_is_admin(hass, request),
         )
         guest_settings = _guest_settings(root)
-        guest_configuration = {"users": {}, "actions": {}, "cameras": []}
+        guest_configuration = {
+            "users": {}, "actions": {}, "cameras": [], "gate_state_entity": "",
+            "page_title": "Guest access", "active_ip_lockouts": 0,
+        }
         if guest_settings:
+            guest_configuration["gate_state_entity"] = str(
+                guest_settings.data.get("guest_gate_state_entity") or ""
+            )
+            guest_configuration["page_title"] = str(
+                guest_settings.data.get("guest_page_title") or "Guest access"
+            )
+            lockouts = guest_settings.data.get("guest_ip_lockouts")
+            now = time.time()
+            if isinstance(lockouts, dict):
+                guest_configuration["active_ip_lockouts"] = sum(
+                    1 for record in lockouts.values()
+                    if isinstance(record, dict) and _guest_lockout_timestamp(record, "locked_until") > now
+                )
             guest_configuration["users"] = {
                 str(user_id): {
                     "enabled": bool(value.get("enabled")),
@@ -8054,6 +8070,44 @@ def _guest_session_store(root: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     return sessions
 
 
+def _guest_lockout_timestamp(record: Dict[str, Any], field: str) -> float:
+    try:
+        return float(record.get(field) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+async def _record_guest_link_failure(settings: Any, ip_key: str, now: float) -> bool:
+    """Persist failures by one-way IP digest and lock out after five misses."""
+    lockouts = settings.data.get("guest_ip_lockouts")
+    lockouts = lockouts if isinstance(lockouts, dict) else {}
+    lockouts = {
+        key: record for key, record in lockouts.items()
+        if isinstance(record, dict)
+        and (
+            _guest_lockout_timestamp(record, "locked_until") > now
+            or now - _guest_lockout_timestamp(record, "first_failure_at") < 1800
+        )
+    }
+    if ip_key not in lockouts and len(lockouts) >= 2048:
+        return False
+    record = lockouts.get(ip_key, {})
+    first_failure_at = _guest_lockout_timestamp(record, "first_failure_at") or now
+    try:
+        failures = int(record.get("failures") or 0) if now - first_failure_at < 1800 else 0
+    except (TypeError, ValueError):
+        failures = 0
+    failures += 1
+    lockouts[ip_key] = {
+        "first_failure_at": first_failure_at if failures > 1 else now,
+        "failures": failures,
+        "locked_until": now + 1800 if failures >= 5 else 0,
+    }
+    settings.data["guest_ip_lockouts"] = lockouts
+    await _save_guest_settings(settings)
+    return True
+
+
 def _invalidate_guest_sessions(root: Dict[str, Any], user_id: str) -> None:
     sessions = _guest_session_store(root)
     for key, session in list(sessions.items()):
@@ -8115,11 +8169,27 @@ def _guest_external_lights_state(
     return value if value in {"on", "off"} else None
 
 
+def _guest_gate_state(hass: HomeAssistant, settings: Any) -> Optional[str]:
+    """Read the configured gate contact; the configured switch is on while open."""
+    entity_id = str(getattr(settings, "data", {}).get("guest_gate_state_entity") or "").strip().lower()
+    if not re.fullmatch(r"[a-z_]+\.[a-z0-9_]+", entity_id):
+        return None
+    try:
+        state = hass.states.get(entity_id)
+    except Exception:
+        return None
+    value = str(getattr(state, "state", "") or "").strip().lower()
+    return {"on": "open", "off": "closed"}.get(value)
+
+
 def _guest_action_response(
-    actions: Set[str], *, hass: Optional[HomeAssistant] = None, settings: Any = None
+    actions: Set[str], *, hass: Optional[HomeAssistant] = None, settings: Any = None,
+    user_name: str = "",
 ) -> Dict[str, Any]:
     response = {
         "ok": True,
+        "page_title": str(getattr(settings, "data", {}).get("guest_page_title") or "Guest access"),
+        "user_name": str(user_name or "Guest"),
         "actions": [
             {"id": action, "label": GUEST_ACTION_LABELS[action]}
             for action in sorted(actions)
@@ -8127,6 +8197,8 @@ def _guest_action_response(
     }
     if hass is not None and settings is not None:
         response["external_lights_state"] = _guest_external_lights_state(hass, settings, actions)
+        if actions.intersection({"gate_open", "gate_close", "gate_hold_open", "pedestrian_open"}):
+            response["gate_state"] = _guest_gate_state(hass, settings)
     return response
 
 
@@ -8379,9 +8451,14 @@ class AkuvoxGuestAdmin(HomeAssistantView):
                 existing = users.get(user_id, {})
                 existing = existing if isinstance(existing, dict) else {}
                 secret = str(existing.get("secret") or "")
+                user_key = str(existing.get("user_key") or "")
                 if not existing.get("enabled") or not existing.get("secret_hash"):
                     return web.json_response({"ok": False, "error": "guest link is not active"}, status=404)
                 if not secret or not verify_guest_secret(secret, str(existing.get("secret_hash") or "")):
+                    return web.json_response({"ok": True, "available": False, "rotation_required": True})
+                if existing.get("user_hash") and (
+                    not user_key or not verify_guest_secret(user_key, str(existing.get("user_hash") or ""))
+                ):
                     return web.json_response({"ok": True, "available": False, "rotation_required": True})
                 try:
                     public_base = get_url(
@@ -8396,7 +8473,8 @@ class AkuvoxGuestAdmin(HomeAssistantView):
                         {"ok": False, "error": "Configure a public external HTTPS address, such as Home Assistant Cloud, before retrieving guest links."},
                         status=400,
                     )
-                return web.json_response({"ok": True, "available": True, "url": f"{public_base}/akuvox-ac/guest#{secret}"})
+                fragment = f"{user_key}.{secret}" if user_key else secret
+                return web.json_response({"ok": True, "available": True, "url": f"{public_base}/akuvox-ac/guest#{fragment}"})
             if op == "create_link":
                 requested_actions = normalize_guest_grants(payload.get("actions", []))
                 if not requested_actions:
@@ -8456,20 +8534,49 @@ class AkuvoxGuestAdmin(HomeAssistantView):
                 await _save_guest_settings(settings)
                 return web.json_response({"ok": True})
             secret = new_guest_secret()
+            user_key = new_guest_secret()
             existing = users.get(user_id, {})
             existing = existing if isinstance(existing, dict) else {}
-            existing.update({"secret_hash": hash_guest_secret(secret), "secret": secret, "enabled": True})
+            existing.update({
+                "user_hash": hash_guest_secret(user_key),
+                "user_key": user_key,
+                "secret_hash": hash_guest_secret(secret),
+                "secret": secret,
+                "enabled": True,
+            })
             existing["actions"] = sorted(requested_actions)
             users[user_id] = existing
             _invalidate_guest_sessions(root, user_id)
             await _save_guest_settings(settings)
-            return web.json_response({"ok": True, "url": f"{public_base}/akuvox-ac/guest#{secret}"})
+            return web.json_response({"ok": True, "url": f"{public_base}/akuvox-ac/guest#{user_key}.{secret}"})
 
         if op == "set_action_config":
             config = sanitize_guest_action_config(payload.get("config"))
             if not config or not isinstance(root.get(config["entry_id"]), dict):
                 return web.json_response({"ok": False, "error": "invalid action configuration"}, status=400)
             settings.data["guest_actions"][config["action"]] = config
+            await _save_guest_settings(settings)
+            return web.json_response({"ok": True})
+
+        if op == "set_gate_state_sensor":
+            entity_id = str(payload.get("entity_id") or "").strip().lower()
+            if entity_id and not re.fullmatch(r"[a-z_]+\.[a-z0-9_]+", entity_id):
+                return web.json_response({"ok": False, "error": "Enter a valid Home Assistant entity, such as switch.close_gate."}, status=400)
+            settings.data["guest_gate_state_entity"] = entity_id
+            await _save_guest_settings(settings)
+            return web.json_response({"ok": True})
+
+        if op == "set_guest_page_title":
+            title = re.sub(r"\s+", " ", str(payload.get("title") or "").strip())
+            if len(title) > 100:
+                return web.json_response({"ok": False, "error": "The guest page title must be 100 characters or fewer."}, status=400)
+            settings.data["guest_page_title"] = title or "Guest access"
+            await _save_guest_settings(settings)
+            return web.json_response({"ok": True})
+
+        if op == "reset_guest_lockouts":
+            settings.data["guest_ip_lockouts"] = {}
+            root.pop("guest_auth_attempts", None)
             await _save_guest_settings(settings)
             return web.json_response({"ok": True})
 
@@ -8557,7 +8664,13 @@ class AkuvoxGuestSession(HomeAssistantView):
             return web.json_response({"ok": False, "error": "guest link revoked"}, status=401)
         grants &= normalize_guest_grants(current_user.get("actions"))
         grants = {item for item in grants if item in settings.data["guest_actions"]}
-        response = web.json_response(_guest_action_response(grants, hass=hass, settings=settings))
+        user_id = str(session.get("user_id") or "")
+        profile = root.get("users_store").get(user_id, {}) if root.get("users_store") else {}
+        profile = profile if isinstance(profile, dict) else {}
+        response = web.json_response(_guest_action_response(
+            grants, hass=hass, settings=settings,
+            user_name=str(profile.get("name") or user_id),
+        ))
         response.headers["Cache-Control"] = "no-store"
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
@@ -8565,47 +8678,63 @@ class AkuvoxGuestSession(HomeAssistantView):
     async def post(self, request: web.Request):
         if not request.secure:
             return web.json_response({"ok": False, "error": "guest access requires HTTPS"}, status=403)
-        root = request.app["hass"].data.setdefault(DOMAIN, {})
+        hass: HomeAssistant = request.app["hass"]
+        root = hass.data.setdefault(DOMAIN, {})
+        settings = _guest_settings(root)
+        if not settings:
+            return web.json_response({"ok": False, "error": "guest access is unavailable"}, status=503)
         now = time.time()
-        remote = str(request.remote or "unknown")
-        attempts = root.setdefault("guest_auth_attempts", {})
-        if not isinstance(attempts, dict):
-            attempts = {}
-            root["guest_auth_attempts"] = attempts
-        attempts = {
-            ip: [stamp for stamp in stamps if now - stamp < 60]
-            for ip, stamps in attempts.items()
-            if isinstance(stamps, list) and any(now - stamp < 60 for stamp in stamps)
+        remote = str(getattr(request, "remote", "") or "").strip()
+        if not remote:
+            return web.json_response({"ok": False, "error": "client address unavailable"}, status=503)
+        ip_key = hashlib.sha256(remote.encode("utf-8")).hexdigest()
+        lockouts = settings.data.get("guest_ip_lockouts")
+        lockouts = lockouts if isinstance(lockouts, dict) else {}
+        lockouts = {
+            key: record for key, record in lockouts.items()
+            if isinstance(record, dict) and (
+                _guest_lockout_timestamp(record, "locked_until") > now
+                or now - _guest_lockout_timestamp(record, "first_failure_at") < 1800
+            )
         }
-        if len(attempts) >= 512 and remote not in attempts:
-            oldest_ip = min(attempts, key=lambda ip: max(attempts[ip], default=0))
-            attempts.pop(oldest_ip, None)
-        recent = [stamp for stamp in attempts.get(remote, []) if now - stamp < 60]
-        if len(recent) >= 10:
-            return web.json_response({"ok": False, "error": "too many attempts"}, status=429)
-        recent.append(now)
-        attempts[remote] = recent
-        root["guest_auth_attempts"] = attempts
+        settings.data["guest_ip_lockouts"] = lockouts
+        if ip_key not in lockouts and len(lockouts) >= 2048:
+            return web.json_response({"ok": False, "error": "guest access is temporarily unavailable"}, status=503)
+        ip_record = lockouts.get(ip_key)
+        if isinstance(ip_record, dict) and _guest_lockout_timestamp(ip_record, "locked_until") > now:
+            return web.json_response({"ok": False, "error": "guest access temporarily locked for this network"}, status=429)
+        if isinstance(ip_record, dict) and now - _guest_lockout_timestamp(ip_record, "first_failure_at") >= 1800:
+            lockouts.pop(ip_key, None)
         try:
             payload = await request.json()
         except Exception:
             payload = {}
         secret = str(payload.get("secret") or "") if isinstance(payload, dict) else ""
-        hass: HomeAssistant = request.app["hass"]
-        root = hass.data.get(DOMAIN, {}) or {}
-        settings = _guest_settings(root)
-        if not settings or not secret:
+        user_key = str(payload.get("user_hash") or "") if isinstance(payload, dict) else ""
+        if not secret or len(secret) > 128 or len(user_key) > 128:
+            if not await _record_guest_link_failure(settings, ip_key, now):
+                return web.json_response({"ok": False, "error": "guest access is temporarily unavailable"}, status=503)
             return web.json_response({"ok": False, "error": "invalid guest link"}, status=401)
-        match = next(
-            (
-                (user_id, value)
-                for user_id, value in settings.data["guest_users"].items()
-                if isinstance(value, dict) and value.get("enabled") and verify_guest_secret(secret, str(value.get("secret_hash") or ""))
-            ),
-            None,
-        )
+        match = None
+        for user_id, value in settings.data["guest_users"].items():
+            if not isinstance(value, dict) or not value.get("enabled"):
+                continue
+            stored_user_hash = str(value.get("user_hash") or "")
+            valid_user = (
+                verify_guest_secret(user_key, stored_user_hash)
+                if stored_user_hash and user_key
+                else not stored_user_hash and not user_key
+            )
+            if valid_user and verify_guest_secret(secret, str(value.get("secret_hash") or "")):
+                match = (user_id, value)
+                break
         if not match:
+            if not await _record_guest_link_failure(settings, ip_key, now):
+                return web.json_response({"ok": False, "error": "guest access is temporarily unavailable"}, status=503)
             return web.json_response({"ok": False, "error": "invalid guest link"}, status=401)
+        if ip_key in lockouts:
+            lockouts.pop(ip_key, None)
+            await _save_guest_settings(settings)
         user_id, guest = match
         configured = settings.data["guest_actions"]
         grants = normalize_guest_grants(guest.get("actions"))
@@ -8628,7 +8757,12 @@ class AkuvoxGuestSession(HomeAssistantView):
             "last_actions": [],
         }
         root["guest_sessions"] = sessions
-        response = web.json_response(_guest_action_response(grants, hass=hass, settings=settings))
+        profile = root.get("users_store").get(user_id, {}) if root.get("users_store") else {}
+        profile = profile if isinstance(profile, dict) else {}
+        response = web.json_response(_guest_action_response(
+            grants, hass=hass, settings=settings,
+            user_name=str(profile.get("name") or user_id),
+        ))
         response.set_cookie(
             "akuvox_guest_session",
             raw_session,
@@ -8697,6 +8831,8 @@ class AkuvoxGuestAction(HomeAssistantView):
         lights_state = _guest_external_lights_state(hass, settings, allowed)
         if lights_state is not None:
             response["external_lights_state"] = lights_state
+        if allowed.intersection({"gate_open", "gate_close", "gate_hold_open", "pedestrian_open"}):
+            response["gate_state"] = _guest_gate_state(hass, settings)
         return web.json_response(response)
 
 
