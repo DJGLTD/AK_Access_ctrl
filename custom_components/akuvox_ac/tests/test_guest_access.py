@@ -32,9 +32,36 @@ def test_guest_grants_are_restricted_to_known_actions():
     assert normalize_guest_grants(["gate_open", "external_lights_on", "unknown"]) == {
         "gate_open",
         "external_lights_on",
+        "external_lights_off",
     }
     assert normalize_guest_grants("gate_open") == set()
     assert ALLOWED_GUEST_ACTIONS
+
+
+def test_custom_guest_toggle_grant_always_includes_both_directions():
+    assert normalize_guest_grants(["custom_drive_lights_on"]) == {
+        "custom_drive_lights_on",
+        "custom_drive_lights_off",
+    }
+    assert normalize_guest_grants(["custom_drive_lights_off"]) == {
+        "custom_drive_lights_on",
+        "custom_drive_lights_off",
+    }
+
+
+def test_custom_guest_toggle_configuration_is_limited_to_matching_light_or_switch_service():
+    assert sanitize_guest_action_config({
+        "action": "custom_drive_lights_on", "mode": "service", "service": "light.turn_on",
+        "entity_id": "light.drive", "entry_id": "gate-entry", "label": "Drive lights",
+    })["toggle_id"] == "drive_lights"
+    assert sanitize_guest_action_config({
+        "action": "custom_drive_lights_off", "mode": "service", "service": "light.turn_on",
+        "entity_id": "light.drive", "entry_id": "gate-entry", "label": "Drive lights",
+    }) is None
+    assert sanitize_guest_action_config({
+        "action": "custom_drive_lights_on", "mode": "service", "service": "lock.unlock",
+        "entity_id": "lock.front_door", "entry_id": "gate-entry", "label": "Door",
+    }) is None
 
 
 def test_parse_hikvision_isapi_anpr_xml_notification():
@@ -513,7 +540,7 @@ def test_guest_action_enforces_origin_and_runs_only_granted_action(monkeypatch):
             return default
 
     response = asyncio.run(http_module.AkuvoxGuestAction().post(Request()))
-    assert response["args"][0] == {"ok": True, "gate_state": None}
+    assert response["args"][0] == {"ok": True, "gate_state": None, "custom_toggle_states": {}}
     assert calls[0]["triggered_by_id"] == "HA001"
     assert calls[0]["event_label"] == "Steve opened the gate"
 
@@ -722,7 +749,7 @@ def test_dashboard_control_endpoint_rechecks_linked_users_action_grant(monkeypat
 
     request = Request(context=None)
     result = asyncio.run(http_module.AkuvoxUIAction().post(request))
-    assert result["args"][0] == {"ok": True}
+    assert result["args"][0] == {"ok": True, "custom_toggle_states": {}}
     assert executed[0]["user_id"] == "HA001"
 
     settings.data["guest_users"]["HA001"]["actions"] = ["gate_close"]

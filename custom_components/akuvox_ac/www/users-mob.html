@@ -712,7 +712,7 @@ let DASHBOARD_ACCESS = { can_manage: false, current_user_id: '', current_user_is
 let EVENT_VISIBILITY = { can_manage: false, rules: {}, users: [] };
 let IMPERSONATION = { can_manage: false, active: false, user_id: '', user_name: '', is_admin: false };
 let USER_SETTINGS_AVAILABLE = false;
-let GUEST_CONFIGURATION = { users: {}, actions: {} };
+let GUEST_CONFIGURATION = { users: {}, actions: {}, custom_toggles: [] };
 let impersonationSaving = false;
 let facePreviewLoadToken = 0;
 
@@ -1095,12 +1095,25 @@ function renderGuestAccessForCurrentUser(){
   toggle.checked = !!(user.enabled && user.has_link);
   options.hidden = !toggle.checked;
   actionList.replaceChildren();
-  Object.entries(GUEST_ACTION_LABELS).filter(([id]) => GUEST_CONFIGURATION?.actions?.[id]).forEach(([id, label]) => {
+  const guestActionOptions = Object.entries(GUEST_ACTION_LABELS).filter(([id]) => GUEST_CONFIGURATION?.actions?.[id]);
+  (GUEST_CONFIGURATION?.custom_toggles || []).forEach(item => {
+    const id = `custom_${item.id}_on`;
+    if (GUEST_CONFIGURATION?.actions?.[id] && GUEST_CONFIGURATION?.actions?.[`custom_${item.id}_off`]) guestActionOptions.push([id, item.label]);
+  });
+  guestActionOptions.forEach(([id, label]) => {
     const row = document.createElement('label'); row.className = 'form-check';
-    const input = document.createElement('input'); input.type = 'checkbox'; input.className = 'form-check-input'; input.name = 'guest_action'; input.value = id; input.checked = actions.has(id);
+    const isCustomToggle = id.startsWith('custom_');
+    const input = document.createElement('input'); input.type = 'checkbox'; input.className = 'form-check-input'; input.name = 'guest_action'; input.value = id; input.checked = isCustomToggle ? actions.has(id) || actions.has(id.replace(/_on$/, '_off')) : actions.has(id) || (id === 'external_lights_on' && actions.has('external_lights_off'));
     const text = document.createElement('span'); text.className = 'form-check-label ms-1'; text.textContent = label;
     row.append(input, text); actionList.append(row);
   });
+  actionList.onchange = event => {
+    const input = event.target.closest('input[name="guest_action"]');
+    if (!input || !['external_lights_on', 'external_lights_off'].includes(input.value)) return;
+    const peerId = input.value === 'external_lights_on' ? 'external_lights_off' : 'external_lights_on';
+    const peer = [...actionList.querySelectorAll('input[name="guest_action"]')].find(item => item.value === peerId);
+    if (peer) peer.checked = input.checked;
+  };
   const remembered = user.has_link ? readGuestLink(CURRENT.id) : '';
   if (linkValue) linkValue.value = remembered;
   const copyButton = document.getElementById('copyGuestAccessUserLinkBtn');
@@ -1152,6 +1165,14 @@ async function createGuestAccessLinkOnThisDevice(){
   const user = GUEST_CONFIGURATION?.users?.[CURRENT.id] || {};
   if (!user.has_link || !document.getElementById('guest_access_enabled')?.checked) return;
   const actions = [...document.querySelectorAll('input[name="guest_action"]:checked')].map(input => input.value);
+  if (actions.some(action => ['external_lights_on', 'external_lights_off'].includes(action))) {
+    actions.push('external_lights_on', 'external_lights_off');
+  }
+  (GUEST_CONFIGURATION?.custom_toggles || []).forEach(toggle => {
+    const onId = `custom_${toggle.id}_on`, offId = `custom_${toggle.id}_off`;
+    if (actions.includes(onId) || actions.includes(offId)) actions.push(onId, offId);
+  });
+  const uniqueActions = [...new Set(actions)];
   if (!actions.length) {
     const status = document.getElementById('guestAccessUserStatus');
     if (status) { status.textContent = 'Select at least one action before replacing the link.'; status.className = 'small mt-2 text-danger'; }
@@ -1211,17 +1232,17 @@ async function saveGuestAccessForCurrentUser(){
       if (current.has_link) await apiPost(API_GUEST_ADMIN, {operation:'revoke_link', user_id:CURRENT.id});
       forgetGuestLink(CURRENT.id); delete GUEST_CONFIGURATION.users[CURRENT.id];
       setStatus('Guest access disabled and its link revoked.');
-    } else if (!actions.length) {
+    } else if (!uniqueActions.length) {
       setStatus('Select at least one action before enabling guest access.', true); return;
     } else if (current.has_link) {
-      await apiPost(API_GUEST_ADMIN, {operation:'set_grants', user_id:CURRENT.id, actions});
-      GUEST_CONFIGURATION.users[CURRENT.id] = {...current, enabled:true, has_link:true, actions};
+      await apiPost(API_GUEST_ADMIN, {operation:'set_grants', user_id:CURRENT.id, actions:uniqueActions});
+      GUEST_CONFIGURATION.users[CURRENT.id] = {...current, enabled:true, has_link:true, actions:uniqueActions};
       setStatus('Guest access and allowed actions saved.');
     } else {
-      const result = await apiPost(API_GUEST_ADMIN, {operation:'create_link', user_id:CURRENT.id, actions});
+      const result = await apiPost(API_GUEST_ADMIN, {operation:'create_link', user_id:CURRENT.id, actions:uniqueActions});
       if (!result?.url) throw new Error('The link was created, but no link address was returned.');
       rememberGuestLink(CURRENT.id, result.url);
-      GUEST_CONFIGURATION.users[CURRENT.id] = {enabled:true, has_link:true, actions};
+      GUEST_CONFIGURATION.users[CURRENT.id] = {enabled:true, has_link:true, actions:uniqueActions};
       GUEST_LINK_LOOKUPS.delete(CURRENT.id);
       setStatus('Guest link created and saved. All admins can retrieve it. Copy it below to share it.');
     }

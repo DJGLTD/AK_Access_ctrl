@@ -1888,6 +1888,16 @@ const GUEST_ACTION_LABELS = {
 };
 
 function guestDeviceId(device){ return String(device?.entry_id || device?.id || ''); }
+function normalizeGuestToggleId(label){ return String(label || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 32); }
+function expandGuestGrantActions(actions){
+  const expanded = new Set(actions);
+  if (expanded.has('external_lights_on') || expanded.has('external_lights_off')) { expanded.add('external_lights_on'); expanded.add('external_lights_off'); }
+  (SETTINGS_DATA.guest_configuration?.custom_toggles || []).forEach(toggle => {
+    const onId = `custom_${toggle.id}_on`, offId = `custom_${toggle.id}_off`;
+    if (expanded.has(onId) || expanded.has(offId)) { expanded.add(onId); expanded.add(offId); }
+  });
+  return [...expanded];
+}
 const GUEST_LINK_CACHE_KEY = 'akuvox_guest_links_by_user';
 function readRememberedGuestLink(userId){
   try {
@@ -1933,11 +1943,68 @@ function renderGuestAccess(){
   const guestUser = SETTINGS_DATA.guest_configuration?.users?.[userSelect.value] || {};
   if (linkOutput) linkOutput.value = guestUser.has_link ? readRememberedGuestLink(userSelect.value) : '';
   const saved = guestUser.actions || [];
-  grantBox.innerHTML = Object.entries(GUEST_ACTION_LABELS).map(([id, label]) => `<label class="form-check"><input class="form-check-input guest-grant" type="checkbox" value="${id}" ${saved.includes(id) ? 'checked' : ''}><span class="form-check-label">${escapeHtml(label)}</span></label>`).join('');
+  const grantOptions = [...Object.entries(GUEST_ACTION_LABELS), ...(SETTINGS_DATA.guest_configuration?.custom_toggles || []).map(toggle => [`custom_${toggle.id}_on`, toggle.label])];
+  grantBox.innerHTML = grantOptions.map(([id, label]) => {
+    const checked = id === 'external_lights_on' ? saved.includes(id) || saved.includes('external_lights_off') : saved.includes(id);
+    return `<label class="form-check"><input class="form-check-input guest-grant" type="checkbox" value="${escapeHtml(id)}" ${checked ? 'checked' : ''}><span class="form-check-label">${escapeHtml(label)}</span></label>`;
+  }).join('');
+  grantBox.onchange = event => {
+    const input = event.target.closest('.guest-grant');
+    if (!input || !['external_lights_on', 'external_lights_off'].includes(input.value)) return;
+    const peer = grantBox.querySelector(`.guest-grant[value="${input.value === 'external_lights_on' ? 'external_lights_off' : 'external_lights_on'}"]`);
+    if (peer) peer.checked = input.checked;
+  };
   userSelect.onchange = renderGuestAccess;
   void refreshSelectedGuestLink();
   renderGuestActionConfig();
   renderAnprCameraList();
+  renderCustomGuestToggles();
+}
+
+function renderCustomGuestToggles(){
+  const host = document.getElementById('guestCustomToggleList');
+  const entrySelect = document.getElementById('guestCustomToggleEntry');
+  if (!host || !entrySelect) return;
+  const devices = Array.isArray(DEVICES) ? DEVICES : [];
+  const selectedEntry = entrySelect.value;
+  entrySelect.innerHTML = devices.map(device => `<option value="${escapeHtml(guestDeviceId(device))}">${escapeHtml(device.name || device.device_name || guestDeviceId(device))}</option>`).join('');
+  if (devices.some(device => guestDeviceId(device) === selectedEntry)) entrySelect.value = selectedEntry;
+  const toggles = SETTINGS_DATA.guest_configuration?.custom_toggles || [];
+  host.innerHTML = toggles.map(toggle => `<div class="d-flex flex-wrap align-items-center gap-2 border rounded p-2 mb-2"><span class="me-auto"><strong>${escapeHtml(toggle.label)}</strong> · ${escapeHtml(toggle.entity_id)}</span><button class="btn btn-sm btn-outline-danger" type="button" data-remove-guest-toggle="${escapeHtml(toggle.id)}">Remove</button></div>`).join('') || '<p class="muted small mb-0">No custom toggles configured.</p>';
+  host.querySelectorAll('[data-remove-guest-toggle]').forEach(button => button.addEventListener('click', () => removeCustomGuestToggle(button.dataset.removeGuestToggle)));
+}
+
+async function saveCustomGuestToggle(){
+  const label = document.getElementById('guestCustomToggleLabel')?.value.trim() || '';
+  const toggleId = normalizeGuestToggleId(label);
+  const status = document.getElementById('guestCustomToggleStatus');
+  try {
+    const result = await guestAdminPost({operation:'set_custom_toggle', toggle_id:toggleId, label, entity_id:document.getElementById('guestCustomToggleEntity').value.trim(), entry_id:document.getElementById('guestCustomToggleEntry').value});
+    const toggles = SETTINGS_DATA.guest_configuration.custom_toggles || [];
+    SETTINGS_DATA.guest_configuration.custom_toggles = toggles.filter(toggle => toggle.id !== result.toggle.id).concat(result.toggle).sort((a,b) => a.label.localeCompare(b.label));
+    status.textContent = 'Custom ON/OFF button saved. Grant it to users in Guest links by user.';
+    status.className = 'small mt-2 text-success';
+    renderGuestAccess();
+  } catch (error) {
+    status.textContent = error.message || 'Unable to save the custom toggle.';
+    status.className = 'small mt-2 text-danger';
+  }
+}
+
+async function removeCustomGuestToggle(toggleId){
+  if (!window.confirm('Remove this custom toggle from all guest links?')) return;
+  const status = document.getElementById('guestCustomToggleStatus');
+  try {
+    await guestAdminPost({operation:'remove_custom_toggle', toggle_id:toggleId});
+    SETTINGS_DATA.guest_configuration.custom_toggles = (SETTINGS_DATA.guest_configuration.custom_toggles || []).filter(toggle => toggle.id !== toggleId);
+    Object.values(SETTINGS_DATA.guest_configuration.users || {}).forEach(user => { user.actions = (user.actions || []).filter(action => !action.startsWith(`custom_${toggleId}_`)); });
+    status.textContent = 'Custom toggle removed from guest access.';
+    status.className = 'small mt-2 text-success';
+    renderGuestAccess();
+  } catch (error) {
+    status.textContent = error.message || 'Unable to remove the custom toggle.';
+    status.className = 'small mt-2 text-danger';
+  }
 }
 
 async function refreshSelectedGuestLink(){
@@ -2067,7 +2134,7 @@ async function saveGuestGateSensor(){
 
 async function runGuestAdmin(operation){
   const userId = document.getElementById('guestUserSelect').value;
-  const actions = Array.from(document.querySelectorAll('.guest-grant:checked')).map(input => input.value);
+  const actions = expandGuestGrantActions(Array.from(document.querySelectorAll('.guest-grant:checked')).map(input => input.value));
   const status = document.getElementById('guestLinkStatus');
   const linkOutput = document.getElementById('guestLinkOutput');
   try {
@@ -2963,6 +3030,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('guestCreateLinkBtn')?.addEventListener('click', () => runGuestAdmin('create_link'));
   document.getElementById('guestRevokeLinkBtn')?.addEventListener('click', () => runGuestAdmin('revoke_link'));
   document.getElementById('guestSaveActionBtn')?.addEventListener('click', saveGuestActionConfig);
+  document.getElementById('guestCustomToggleSaveBtn')?.addEventListener('click', saveCustomGuestToggle);
   document.getElementById('guestSavePublicSettingsBtn')?.addEventListener('click', saveGuestPublicSettings);
   document.getElementById('guestResetLockoutsBtn')?.addEventListener('click', resetGuestIpLockouts);
   document.getElementById('guestSaveGateSensorBtn')?.addEventListener('click', saveGuestGateSensor);
@@ -3325,6 +3393,17 @@ document.addEventListener('DOMContentLoaded', async () => {
           </div>
           <button class="btn btn-outline-info mt-2" id="guestSaveActionBtn" type="button">Save action configuration</button>
           <div id="guestConfigStatus" class="small mt-2 muted" role="status"></div>
+          <hr>
+          <h3 class="h6">Custom ON/OFF buttons</h3>
+          <p class="muted small">Create one state-aware button for any Home Assistant light or switch. When you grant it to a user, they can turn it both on and off.</p>
+          <div class="row g-2 align-items-end">
+            <div class="col-12 col-md-4"><label class="form-label" for="guestCustomToggleLabel">Button name</label><input class="form-control" id="guestCustomToggleLabel" maxlength="48" placeholder="Garden lights"></div>
+            <div class="col-12 col-md-4"><label class="form-label" for="guestCustomToggleEntity">Home Assistant light or switch</label><input class="form-control" id="guestCustomToggleEntity" placeholder="switch.garden_lights"></div>
+            <div class="col-12 col-md-3"><label class="form-label" for="guestCustomToggleEntry">Akuvox device for event log</label><select class="form-select" id="guestCustomToggleEntry"></select></div>
+            <div class="col-12 col-md-1"><button class="btn btn-outline-info w-100" id="guestCustomToggleSaveBtn" type="button">Save</button></div>
+          </div>
+          <div id="guestCustomToggleStatus" class="small mt-2 muted" role="status"></div>
+          <div id="guestCustomToggleList" class="mt-2"></div>
           <hr>
           <h3 class="h6">Gate open sensor</h3>
           <p class="muted small">On means the gate is open; off means closed. The guest page uses this state for its open/close button.</p>

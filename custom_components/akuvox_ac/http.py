@@ -91,6 +91,7 @@ from .guest_access import (
     normalize_ip_address,
     normalize_license_plate,
     normalize_guest_grants,
+    custom_toggle_action_parts,
     parse_hikvision_notification,
     resolve_anpr_event_direction,
     sanitize_guest_action_config,
@@ -4931,10 +4932,16 @@ class AkuvoxUIAction(AkuvoxUIView):
                 actor_id, actor_name = _request_actor_identity(hass, request, ctx)
                 actor_name = actor_name or actor_id or "HA Administrator"
             try:
+                control_grants = set(guest_settings.data["guest_actions"])
+                if self_service:
+                    control_grants = normalize_guest_grants(guest_user.get("actions"))
                 await _execute_configured_guest_action(
                     hass, root, config=config, user_id=actor_id, user_name=actor_name, context=ctx,
                 )
-                return web.json_response({"ok": True})
+                return web.json_response({
+                    "ok": True,
+                    "custom_toggle_states": _guest_custom_toggle_states(hass, guest_settings, control_grants),
+                })
             except Exception as action_err:
                 _LOGGER.debug("Dashboard control failed (%s): %s", action_id, action_err)
                 return err("control could not be completed", code=502)
@@ -5906,7 +5913,7 @@ class AkuvoxUISettings(HomeAssistantView):
         )
         guest_settings = _guest_settings(root)
         guest_configuration = {
-            "users": {}, "actions": {}, "cameras": [], "gate_state_entity": "",
+            "users": {}, "actions": {}, "custom_toggles": [], "cameras": [], "gate_state_entity": "",
             "page_title": "Guest access", "active_ip_lockouts": 0,
         }
         if guest_settings:
@@ -5935,8 +5942,18 @@ class AkuvoxUISettings(HomeAssistantView):
             guest_configuration["actions"] = {
                 action: sanitize_guest_action_config(value)
                 for action, value in guest_settings.data["guest_actions"].items()
-                if action in ALLOWED_GUEST_ACTIONS and sanitize_guest_action_config(value)
+                if (action in ALLOWED_GUEST_ACTIONS or custom_toggle_action_parts(action))
+                and sanitize_guest_action_config(value)
             }
+            custom_toggles = guest_settings.data.get("guest_custom_toggles")
+            if isinstance(custom_toggles, dict):
+                guest_configuration["custom_toggles"] = [
+                    {"id": toggle_id, "label": str(value.get("label") or toggle_id), "entity_id": str(value.get("entity_id") or "")}
+                    for toggle_id, value in sorted(custom_toggles.items())
+                    if isinstance(value, dict)
+                    and sanitize_guest_action_config(guest_settings.data["guest_actions"].get(f"custom_{toggle_id}_on"))
+                    and sanitize_guest_action_config(guest_settings.data["guest_actions"].get(f"custom_{toggle_id}_off"))
+                ]
             guest_configuration["cameras"] = [
                 {
                     "camera_id": camera_id,
@@ -8052,6 +8069,8 @@ def _guest_settings(root: Dict[str, Any]) -> Optional[Any]:
     cameras = data.get("anpr_cameras")
     data["guest_users"] = users if isinstance(users, dict) else {}
     data["guest_actions"] = actions if isinstance(actions, dict) else {}
+    custom_toggles = data.get("guest_custom_toggles")
+    data["guest_custom_toggles"] = custom_toggles if isinstance(custom_toggles, dict) else {}
     data["anpr_cameras"] = cameras if isinstance(cameras, dict) else {}
     return settings
 
@@ -8182,6 +8201,27 @@ def _guest_gate_state(hass: HomeAssistant, settings: Any) -> Optional[str]:
     return {"on": "open", "off": "closed"}.get(value)
 
 
+def _guest_custom_toggle_states(hass: HomeAssistant, settings: Any, actions: Set[str]) -> Dict[str, Optional[str]]:
+    """Return states only for custom toggles granted in both directions."""
+    granted = normalize_guest_grants(actions)
+    configured = getattr(settings, "data", {}).get("guest_custom_toggles", {})
+    states: Dict[str, Optional[str]] = {}
+    if not isinstance(configured, dict):
+        return states
+    for toggle_id, toggle in configured.items():
+        if not isinstance(toggle, dict) or not {
+            f"custom_{toggle_id}_on", f"custom_{toggle_id}_off"
+        }.issubset(granted):
+            continue
+        entity_id = str(toggle.get("entity_id") or "")
+        try:
+            raw_state = str(getattr(hass.states.get(entity_id), "state", "") or "").lower()
+        except Exception:
+            raw_state = ""
+        states[str(toggle_id)] = raw_state if raw_state in {"on", "off"} else None
+    return states
+
+
 def _guest_action_response(
     actions: Set[str], *, hass: Optional[HomeAssistant] = None, settings: Any = None,
     user_name: str = "",
@@ -8190,13 +8230,23 @@ def _guest_action_response(
         "ok": True,
         "page_title": str(getattr(settings, "data", {}).get("guest_page_title") or "Guest access"),
         "user_name": str(user_name or "Guest"),
-        "actions": [
-            {"id": action, "label": GUEST_ACTION_LABELS[action]}
-            for action in sorted(actions)
-        ],
+        "actions": [],
     }
+    custom_toggles = getattr(settings, "data", {}).get("guest_custom_toggles", {}) if settings else {}
+    custom_toggles = custom_toggles if isinstance(custom_toggles, dict) else {}
+    for action in sorted(actions):
+        parts = custom_toggle_action_parts(action)
+        if parts:
+            toggle_id, _direction = parts
+            toggle = custom_toggles.get(toggle_id, {})
+            config = sanitize_guest_action_config(getattr(settings, "data", {}).get("guest_actions", {}).get(action)) if settings else None
+            label = str(toggle.get("label") or (config or {}).get("label") or toggle_id) if isinstance(toggle, dict) else toggle_id
+            response["actions"].append({"id": action, "label": label, "toggle_id": toggle_id, "toggle_label": label})
+        elif action in GUEST_ACTION_LABELS:
+            response["actions"].append({"id": action, "label": GUEST_ACTION_LABELS[action]})
     if hass is not None and settings is not None:
         response["external_lights_state"] = _guest_external_lights_state(hass, settings, actions)
+        response["custom_toggle_states"] = _guest_custom_toggle_states(hass, settings, actions)
         if actions.intersection({"gate_open", "gate_close", "gate_hold_open", "pedestrian_open"}):
             response["gate_state"] = _guest_gate_state(hass, settings)
     return response
@@ -8221,18 +8271,20 @@ async def _record_guest_action(
     user_id: str,
     user_name: str,
     action: str,
+    action_label: str = "",
 ) -> None:
     bucket = root.get(entry_id) if entry_id else None
     coord = bucket.get("coordinator") if isinstance(bucket, dict) else None
     if not coord:
         raise RuntimeError("configured Akuvox device is unavailable")
     now = dt_util.now().replace(microsecond=0)
-    label = GUEST_ACTION_LABELS[action]
+    label = action_label or GUEST_ACTION_LABELS.get(action) or "used a guest control"
     title = f"{user_name} {label}"
     event = {
         "_source": "guest_control",
         "GuestAction": action,
-        "_skip_notifications": action in {"external_lights_on", "external_lights_off"},
+        "_skip_notifications": action in {"external_lights_on", "external_lights_off"}
+        or bool(custom_toggle_action_parts(action)),
         "_category": "access",
         "_device": _best_name(coord, bucket),
         "_device_id": entry_id,
@@ -8333,6 +8385,10 @@ async def _execute_configured_guest_action(
     await _record_guest_action(
         hass, root, entry_id=config["entry_id"],
         user_id=user_id, user_name=user_name, action=action,
+        action_label=(
+            f"turned {config['label']} {'on' if action.endswith('_on') else 'off'}"
+            if custom_toggle_action_parts(action) else ""
+        ),
     )
     return {"ok": True, "entry_id": config["entry_id"]}
 
@@ -8357,12 +8413,24 @@ def _dashboard_guest_controls(
         allowed = normalize_guest_grants(guest_user.get("actions"))
     else:
         return []
-    return [
-        {"id": action, "label": GUEST_ACTION_LABELS[action]}
-        for action in sorted(allowed)
-        if action in settings.data["guest_actions"]
-        and sanitize_guest_action_config(settings.data["guest_actions"].get(action))
-    ]
+    controls = []
+    for action in sorted(allowed):
+        config = sanitize_guest_action_config(settings.data["guest_actions"].get(action))
+        if not config:
+            continue
+        parts = custom_toggle_action_parts(action)
+        if parts:
+            toggle_id, direction = parts
+            on_id, off_id = f"custom_{toggle_id}_on", f"custom_{toggle_id}_off"
+            if direction != "on" or not {on_id, off_id}.issubset(allowed):
+                continue
+            toggle = settings.data.get("guest_custom_toggles", {}).get(toggle_id, {})
+            label = str(toggle.get("label") or config.get("label") or toggle_id) if isinstance(toggle, dict) else toggle_id
+            state = _guest_custom_toggle_states(hass, settings, allowed).get(toggle_id)
+            controls.append({"id": on_id, "off_id": off_id, "label": label, "toggle_id": toggle_id, "toggle_label": label, "state": state})
+        elif action in GUEST_ACTION_LABELS:
+            controls.append({"id": action, "label": GUEST_ACTION_LABELS[action]})
+    return controls
 
 
 def _anpr_user_is_allowed_for_device(
@@ -8442,6 +8510,54 @@ class AkuvoxGuestAdmin(HomeAssistantView):
             return web.json_response({"ok": False, "error": "integration is not ready"}, status=503)
         op = str(payload.get("operation") or "").strip()
         users = settings.data["guest_users"]
+        if op == "set_custom_toggle":
+            toggle_id = str(payload.get("toggle_id") or "").strip().lower()
+            label = re.sub(r"\s+", " ", str(payload.get("label") or "").strip())
+            entity_id = str(payload.get("entity_id") or "").strip().lower()
+            entry_id = str(payload.get("entry_id") or "").strip()
+            if not re.fullmatch(r"[a-z0-9][a-z0-9_]{0,31}", toggle_id):
+                return web.json_response({"ok": False, "error": "Toggle ID must use 1–32 lowercase letters, numbers or underscores."}, status=400)
+            if not 1 <= len(label) <= 48 or not re.fullmatch(r"(?:light|switch)\.[a-z0-9_]+", entity_id):
+                return web.json_response({"ok": False, "error": "Enter a name and a Home Assistant light or switch entity."}, status=400)
+            previous_toggle = settings.data["guest_custom_toggles"].get(toggle_id)
+            if isinstance(previous_toggle, dict) and previous_toggle.get("label") != label:
+                return web.json_response({"ok": False, "error": "That button ID is already used. Choose a different button name."}, status=409)
+            if not isinstance(root.get(entry_id), dict):
+                return web.json_response({"ok": False, "error": "Choose a configured Akuvox device."}, status=400)
+            actions = settings.data["guest_actions"]
+            on_id, off_id = f"custom_{toggle_id}_on", f"custom_{toggle_id}_off"
+            domain = entity_id.split(".", 1)[0]
+            on_config = sanitize_guest_action_config({
+                "action": on_id, "mode": "service", "service": f"{domain}.turn_on",
+                "entity_id": entity_id, "entry_id": entry_id, "label": label,
+            })
+            off_config = sanitize_guest_action_config({
+                "action": off_id, "mode": "service", "service": f"{domain}.turn_off",
+                "entity_id": entity_id, "entry_id": entry_id, "label": label,
+            })
+            if not on_config or not off_config:
+                return web.json_response({"ok": False, "error": "Invalid custom toggle configuration."}, status=400)
+            actions[on_id], actions[off_id] = on_config, off_config
+            settings.data.setdefault("guest_custom_toggles", {})[toggle_id] = {
+                "label": label, "entity_id": entity_id, "entry_id": entry_id,
+            }
+            await _save_guest_settings(settings)
+            return web.json_response({"ok": True, "toggle": {"id": toggle_id, "label": label, "entity_id": entity_id}})
+        if op == "remove_custom_toggle":
+            toggle_id = str(payload.get("toggle_id") or "").strip().lower()
+            if not re.fullmatch(r"[a-z0-9][a-z0-9_]{0,31}", toggle_id):
+                return web.json_response({"ok": False, "error": "Invalid toggle ID."}, status=400)
+            settings.data.get("guest_custom_toggles", {}).pop(toggle_id, None)
+            removed = {f"custom_{toggle_id}_on", f"custom_{toggle_id}_off"}
+            for action in removed:
+                settings.data["guest_actions"].pop(action, None)
+            for user_id, guest_user in users.items():
+                if not isinstance(guest_user, dict):
+                    continue
+                guest_user["actions"] = sorted(normalize_guest_grants(guest_user.get("actions")) - removed)
+                _invalidate_guest_sessions(root, str(user_id))
+            await _save_guest_settings(settings)
+            return web.json_response({"ok": True})
         if op in {"create_link", "set_grants", "revoke_link", "get_link"}:
             user_id = normalize_user_id(payload.get("user_id"))
             profile = users_store.get(user_id, {}) if user_id else {}
@@ -8522,7 +8638,16 @@ class AkuvoxGuestAdmin(HomeAssistantView):
             if op == "set_grants":
                 existing = users.get(user_id, {})
                 existing = existing if isinstance(existing, dict) else {}
-                existing["actions"] = sorted(normalize_guest_grants(payload.get("actions")))
+                requested_actions = normalize_guest_grants(payload.get("actions"))
+                configured_actions = settings.data["guest_actions"]
+                ready_actions = {
+                    action for action in requested_actions
+                    if (action_config := sanitize_guest_action_config(configured_actions.get(action)))
+                    and isinstance(root.get(action_config["entry_id"]), dict)
+                }
+                if ready_actions != requested_actions:
+                    return web.json_response({"ok": False, "error": "Configure both actions for each ON/OFF button before granting access."}, status=400)
+                existing["actions"] = sorted(requested_actions)
                 existing["enabled"] = bool(existing.get("secret_hash"))
                 users[user_id] = existing
                 _invalidate_guest_sessions(root, user_id)
@@ -8551,7 +8676,10 @@ class AkuvoxGuestAdmin(HomeAssistantView):
             return web.json_response({"ok": True, "url": f"{public_base}/akuvox-ac/guest#{user_key}.{secret}"})
 
         if op == "set_action_config":
-            config = sanitize_guest_action_config(payload.get("config"))
+            raw_config = payload.get("config")
+            if isinstance(raw_config, dict) and custom_toggle_action_parts(raw_config.get("action")):
+                return web.json_response({"ok": False, "error": "Use the custom toggle setup to update both ON and OFF actions together."}, status=400)
+            config = sanitize_guest_action_config(raw_config)
             if not config or not isinstance(root.get(config["entry_id"]), dict):
                 return web.json_response({"ok": False, "error": "invalid action configuration"}, status=400)
             settings.data["guest_actions"][config["action"]] = config
@@ -8833,6 +8961,7 @@ class AkuvoxGuestAction(HomeAssistantView):
             response["external_lights_state"] = lights_state
         if allowed.intersection({"gate_open", "gate_close", "gate_hold_open", "pedestrian_open"}):
             response["gate_state"] = _guest_gate_state(hass, settings)
+        response["custom_toggle_states"] = _guest_custom_toggle_states(hass, settings, allowed)
         return web.json_response(response)
 
 

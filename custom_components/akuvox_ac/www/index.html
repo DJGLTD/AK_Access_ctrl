@@ -1495,13 +1495,21 @@ function renderGuestControls(actions){
     if (!control || typeof control.id !== 'string' || typeof control.label !== 'string') continue;
     const button = document.createElement('button');
     button.type = 'button';
-    button.className = 'btn btn-sm btn-outline-info';
-    button.textContent = control.label;
+    button.className = control.toggle_id && control.state === 'on' ? 'btn btn-sm btn-success' : 'btn btn-sm btn-outline-info';
+    button.textContent = control.toggle_id ? `${control.label} · ${control.state === 'on' ? 'ON' : control.state === 'off' ? 'OFF' : 'UNKNOWN'}` : control.label;
+    if (control.toggle_id) button.setAttribute('aria-pressed', control.state === 'on' ? 'true' : 'false');
     button.addEventListener('click', async () => {
       button.disabled = true;
       if (status) status.textContent = 'Sending request…';
       try {
-        await apiPost(actionUrl, {action:'dashboard_guest_action', payload:{action_id:control.id}});
+        const actionId = control.toggle_id && control.state === 'on' ? control.off_id : control.id;
+        const result = await apiPost(actionUrl, {action:'dashboard_guest_action', payload:{action_id:actionId}});
+        if (control.toggle_id && result?.custom_toggle_states && Object.hasOwn(result.custom_toggle_states, control.toggle_id)) {
+          control.state = result.custom_toggle_states[control.toggle_id];
+          button.className = control.state === 'on' ? 'btn btn-sm btn-success' : 'btn btn-sm btn-outline-info';
+          button.textContent = `${control.label} · ${control.state === 'on' ? 'ON' : control.state === 'off' ? 'OFF' : 'UNKNOWN'}`;
+          button.setAttribute('aria-pressed', control.state === 'on' ? 'true' : 'false');
+        }
         if (status) status.textContent = 'Action completed and recorded.';
       } catch (error) {
         if (status) status.textContent = error.message || 'Action failed.';
