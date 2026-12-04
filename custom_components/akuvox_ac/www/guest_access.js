@@ -206,7 +206,6 @@
       const secret = separator > 0 ? credential.slice(separator + 1) : credential;
       if (fragment) {
         try { sessionStorage.setItem('akuvox_guest_link_secret', fragment); } catch (_) {}
-        history.replaceState(null, '', location.pathname + location.search);
       }
       if (credential) {
         response = await fetch(sessionUrl, {
