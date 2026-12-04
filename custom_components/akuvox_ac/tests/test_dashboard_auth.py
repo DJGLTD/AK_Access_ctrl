@@ -158,15 +158,20 @@ def test_guest_admin_api_accepts_the_admin_dashboard_session_header(monkeypatch)
         headers = {http_module.DASHBOARD_SESSION_HEADER: token}
         scheme = "https"
         host = "ha.local"
+        operation = "create_link"
 
         async def json(self):
-            return {"operation": "create_link", "user_id": "HA001", "actions": ["gate_open"]}
+            return {"operation": self.operation, "user_id": "HA001", "actions": ["gate_open"]}
 
     monkeypatch.setattr(http_module, "get_url", lambda *_args, **_kwargs: "https://example.ui.nabu.casa")
     response = asyncio.run(http_module.AkuvoxGuestAdmin().post(Request()))
 
     assert response["args"][0]["ok"] is True
     assert settings.data["guest_users"]["HA001"]["enabled"] is True
+    created_url = response["args"][0]["url"]
+    Request.operation = "get_link"
+    retrieved = asyncio.run(http_module.AkuvoxGuestAdmin().post(Request()))
+    assert retrieved["args"][0] == {"ok": True, "available": True, "url": created_url}
 
 
 def test_guest_user_selection_is_preserved_when_grants_are_rerendered():

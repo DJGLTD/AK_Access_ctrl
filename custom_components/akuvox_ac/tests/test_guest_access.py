@@ -246,7 +246,7 @@ def test_hikvision_md5_digest_auth_matches_documented_http_host_scheme():
     assert hikvision_digest_nonce_count('Digest username="x", nc=1') is None
 
 
-def test_guest_link_secret_can_be_verified_without_persisting_plaintext(monkeypatch):
+def test_guest_link_is_retrievable_to_admins_but_not_exposed_in_settings(monkeypatch):
     settings = SimpleNamespace(data={
         "guest_users": {}, "guest_actions": {
             "gate_open": {"action": "gate_open", "mode": "service", "service": "switch.turn_on", "entity_id": "switch.gate", "entry_id": "gate-entry"},
@@ -275,10 +275,38 @@ def test_guest_link_secret_can_be_verified_without_persisting_plaintext(monkeypa
 
     assert settings.saved == 1
     assert settings.data["guest_users"]["HA001"]["secret_hash"] != secret
+    assert settings.data["guest_users"]["HA001"]["secret"] == secret
     assert verify_guest_secret(secret, settings.data["guest_users"]["HA001"]["secret_hash"])
     assert settings.data["guest_users"]["HA001"]["actions"] == ["gate_open"]
     assert body["url"].startswith("https://example.ui.nabu.casa/akuvox-ac/guest#")
     assert body["url"].count("#") == 1
+
+    class GetLinkRequest:
+        app = {"hass": hass}
+        headers = {}
+
+        async def json(self):
+            return {"operation": "get_link", "user_id": "HA001"}
+
+    retrieved = asyncio.run(http_module.AkuvoxGuestAdmin().post(GetLinkRequest()))["args"][0]
+    assert retrieved == {"ok": True, "available": True, "url": body["url"]}
+
+
+def test_guest_link_retrieval_requires_admin(monkeypatch):
+    settings = SimpleNamespace(data={"guest_users": {"HA001": {
+        "enabled": True, "actions": ["gate_open"], "secret": "private-secret", "secret_hash": hash_guest_secret("private-secret"),
+    }}, "guest_actions": {}, "anpr_cameras": {}})
+    users = SimpleNamespace(get=lambda *_args, **_kwargs: {"name": "Debs"})
+    hass = SimpleNamespace(data={"akuvox_ac": {"settings_store": settings, "users_store": users}})
+
+    class Request:
+        app = {"hass": hass}
+        headers = {}
+        async def json(self): return {"operation": "get_link", "user_id": "HA001"}
+
+    monkeypatch.setattr(http_module, "_request_can_manage_dashboard_access", lambda *_: False)
+    result = asyncio.run(http_module.AkuvoxGuestAdmin().post(Request()))
+    assert result["kwargs"]["status"] == 403
 
 
 def test_replacing_guest_link_revokes_old_secret_and_sessions(monkeypatch):
@@ -303,11 +331,15 @@ def test_replacing_guest_link_revokes_old_secret_and_sessions(monkeypatch):
     class Request:
         app = {"hass": hass}
         headers = {}
+        operation = "get_link"
         async def json(self):
-            return {"operation": "create_link", "user_id": "HA001", "actions": ["gate_open"]}
+            return {"operation": self.operation, "user_id": "HA001", "actions": ["gate_open"]}
 
     monkeypatch.setattr(http_module, "_request_can_manage_dashboard_access", lambda *_: True)
     monkeypatch.setattr(http_module, "get_url", lambda *_args, **_kwargs: "https://example.ui.nabu.casa")
+    legacy = asyncio.run(http_module.AkuvoxGuestAdmin().post(Request()))["args"][0]
+    assert legacy == {"ok": True, "available": False, "rotation_required": True}
+    Request.operation = "create_link"
     response = asyncio.run(http_module.AkuvoxGuestAdmin().post(Request()))
     body = response["args"][0]
     new_secret = body["url"].split("#", 1)[1]
@@ -686,6 +718,8 @@ def test_guest_and_dashboard_control_pages_are_wired_without_exposing_secrets():
     assert "akuvox_guest_links_by_user" in settings_html
     assert "guestCreateLinkBtn" in settings_html
     assert "anprCreateBtn" in settings_html
+    assert "refreshSelectedGuestLink" in settings_html
+    assert "operation:'get_link'" in settings_html
     assert "hasLightsOn && hasLightsOff" in guest_js
     assert "Outside lights" in guest_js
     assert "lightsState === 'on' ? 'ON'" in guest_js
@@ -718,7 +752,10 @@ def test_mobile_user_editor_has_per_user_guest_access_controls_without_secret_ap
     assert 'id="copyGuestAccessUserLinkBtn"' in users_html
     assert 'id="showGuestAccessUserLinkBtn"' in users_html
     assert "createGuestAccessLinkOnThisDevice" in users_html
-    assert "The existing link will stop working immediately." in users_html
+    assert "operation:'get_link'" in users_html
+    assert "removeGuestAccessLink" in users_html
+    assert 'id="removeGuestAccessUserLinkBtn"' in users_html
+    assert "void loadGuestLinkForCurrentUser()" in users_html
     assert "operation:'create_link'" in users_html
     assert "operation:'set_grants'" in users_html
     assert "operation:'revoke_link'" in users_html
@@ -729,7 +766,7 @@ def test_mobile_user_editor_has_per_user_guest_access_controls_without_secret_ap
 
 def test_admin_settings_expose_only_guest_link_presence_not_secret(monkeypatch):
     settings = SimpleNamespace(data={
-        "guest_users": {"HA014": {"enabled": True, "actions": ["gate_open"], "secret_hash": "private-hash"}},
+        "guest_users": {"HA014": {"enabled": True, "actions": ["gate_open"], "secret_hash": "private-hash", "secret":"private-value"}},
         "guest_actions": {}, "anpr_cameras": {},
     })
     root = {"settings_store": settings}
@@ -751,3 +788,4 @@ def test_admin_settings_expose_only_guest_link_presence_not_secret(monkeypatch):
     user = response["guest_configuration"]["users"]["HA014"]
     assert user == {"enabled": True, "has_link": True, "actions": ["gate_open"]}
     assert "secret_hash" not in str(response)
+    assert "private-value" not in str(response)

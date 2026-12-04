@@ -8370,11 +8370,33 @@ class AkuvoxGuestAdmin(HomeAssistantView):
             return web.json_response({"ok": False, "error": "integration is not ready"}, status=503)
         op = str(payload.get("operation") or "").strip()
         users = settings.data["guest_users"]
-        if op in {"create_link", "set_grants", "revoke_link"}:
+        if op in {"create_link", "set_grants", "revoke_link", "get_link"}:
             user_id = normalize_user_id(payload.get("user_id"))
             profile = users_store.get(user_id, {}) if user_id else {}
             if not user_id or not isinstance(profile, dict) or not profile:
                 return web.json_response({"ok": False, "error": "known user id required"}, status=400)
+            if op == "get_link":
+                existing = users.get(user_id, {})
+                existing = existing if isinstance(existing, dict) else {}
+                secret = str(existing.get("secret") or "")
+                if not existing.get("enabled") or not existing.get("secret_hash"):
+                    return web.json_response({"ok": False, "error": "guest link is not active"}, status=404)
+                if not secret or not verify_guest_secret(secret, str(existing.get("secret_hash") or "")):
+                    return web.json_response({"ok": True, "available": False, "rotation_required": True})
+                try:
+                    public_base = get_url(
+                        hass, allow_internal=False, allow_external=True, allow_cloud=True,
+                        allow_ip=False, prefer_external=True, prefer_cloud=True, require_ssl=True,
+                    ).rstrip("/")
+                    parsed_public_base = urlsplit(public_base)
+                    if parsed_public_base.scheme != "https" or not parsed_public_base.hostname:
+                        raise ValueError("A public HTTPS address is required")
+                except Exception:
+                    return web.json_response(
+                        {"ok": False, "error": "Configure a public external HTTPS address, such as Home Assistant Cloud, before retrieving guest links."},
+                        status=400,
+                    )
+                return web.json_response({"ok": True, "available": True, "url": f"{public_base}/akuvox-ac/guest#{secret}"})
             if op == "create_link":
                 requested_actions = normalize_guest_grants(payload.get("actions", []))
                 if not requested_actions:
@@ -8436,7 +8458,7 @@ class AkuvoxGuestAdmin(HomeAssistantView):
             secret = new_guest_secret()
             existing = users.get(user_id, {})
             existing = existing if isinstance(existing, dict) else {}
-            existing.update({"secret_hash": hash_guest_secret(secret), "enabled": True})
+            existing.update({"secret_hash": hash_guest_secret(secret), "secret": secret, "enabled": True})
             existing["actions"] = sorted(requested_actions)
             users[user_id] = existing
             _invalidate_guest_sessions(root, user_id)

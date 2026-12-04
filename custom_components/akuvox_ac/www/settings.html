@@ -1930,12 +1930,37 @@ function renderGuestAccess(){
   if (Object.prototype.hasOwnProperty.call(GUEST_ACTION_LABELS, selectedActionId)) actionSelect.value = selectedActionId;
   const grantBox = document.getElementById('guestActionGrants');
   const linkOutput = document.getElementById('guestLinkOutput');
-  if (linkOutput) linkOutput.value = readRememberedGuestLink(userSelect.value);
-  const saved = SETTINGS_DATA.guest_configuration?.users?.[userSelect.value]?.actions || [];
+  const guestUser = SETTINGS_DATA.guest_configuration?.users?.[userSelect.value] || {};
+  if (linkOutput) linkOutput.value = guestUser.has_link ? readRememberedGuestLink(userSelect.value) : '';
+  const saved = guestUser.actions || [];
   grantBox.innerHTML = Object.entries(GUEST_ACTION_LABELS).map(([id, label]) => `<label class="form-check"><input class="form-check-input guest-grant" type="checkbox" value="${id}" ${saved.includes(id) ? 'checked' : ''}><span class="form-check-label">${escapeHtml(label)}</span></label>`).join('');
   userSelect.onchange = renderGuestAccess;
+  void refreshSelectedGuestLink();
   renderGuestActionConfig();
   renderAnprCameraList();
+}
+
+async function refreshSelectedGuestLink(){
+  const userId = document.getElementById('guestUserSelect')?.value || '';
+  const user = SETTINGS_DATA.guest_configuration?.users?.[userId] || {};
+  const output = document.getElementById('guestLinkOutput');
+  const status = document.getElementById('guestLinkStatus');
+  if (!userId || !user.enabled || !user.has_link) return;
+  try {
+    const result = await guestAdminPost({operation:'get_link', user_id:userId});
+    if (document.getElementById('guestUserSelect')?.value !== userId) return;
+    if (result.available && result.url) {
+      output.value = result.url;
+      rememberGuestLink(userId, result.url);
+      status.textContent = 'Guest link available to administrators. Copy and share it with the user.';
+    } else if (result.rotation_required) {
+      status.textContent = 'This older link cannot be retrieved. Create a replacement link; the previous link will stop working.';
+    }
+  } catch (error) {
+    if (document.getElementById('guestUserSelect')?.value === userId) {
+      status.textContent = error.message || 'Unable to retrieve this guest link.';
+    }
+  }
 }
 
 function renderGuestActionConfig(){
@@ -2012,7 +2037,7 @@ async function runGuestAdmin(operation){
       const result = await guestAdminPost({operation, user_id:userId, actions});
       linkOutput.value = result.url;
       rememberGuestLink(userId, result.url);
-      status.textContent = 'Link saved for this user in this browser. Copy and share it with them.';
+      status.textContent = 'Link saved and available to administrators. Copy and share it with them.';
     } else {
       await guestAdminPost({operation, user_id:userId, actions});
       if (operation === 'revoke_link') { linkOutput.value = ''; forgetGuestLink(userId); }
@@ -2020,7 +2045,9 @@ async function runGuestAdmin(operation){
     }
     status.className = 'small mt-2 text-success';
     SETTINGS_DATA.guest_configuration.users ||= {};
-    SETTINGS_DATA.guest_configuration.users[userId] = {enabled:operation !== 'revoke_link', actions};
+    const prior = SETTINGS_DATA.guest_configuration.users[userId] || {};
+    const hasLink = operation === 'create_link' || (operation === 'set_grants' && !!prior.has_link);
+    SETTINGS_DATA.guest_configuration.users[userId] = {enabled:operation === 'create_link' || (operation === 'set_grants' && !!prior.enabled), has_link:hasLink, actions};
   } catch (error) {
     status.textContent = error.message || 'Unable to save guest access.';
     status.className = 'small mt-2 text-danger';
