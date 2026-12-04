@@ -687,6 +687,7 @@ function signedPath(key, fallback){
 const API_STATE           = signedPath('state', '/api/akuvox_ac/ui/state');
 const API_PHONES          = signedPath('phones', '/api/akuvox_ac/ui/phones');
 const API_SETTINGS        = signedPath('settings', '/api/akuvox_ac/ui/settings');
+const API_GUEST_ADMIN     = signedPath('guest_admin', '/api/akuvox_ac/guest-admin');
 const API_RESERVE_ID      = signedPath('reserve_id', '/api/akuvox_ac/ui/reserve_id');
 const API_RELEASE_ID      = signedPath('release_id', '/api/akuvox_ac/ui/release_id');
 const API_RESERVATION_PING = signedPath('reservation_ping', '/api/akuvox_ac/ui/reservation_ping');
@@ -699,11 +700,17 @@ const API_EDIT_USER       = signedPath('service_edit_user', '/api/services/akuvo
 const DEFAULT_CREDENTIAL_PROMPTS = { code: true, token: true, anpr: false, face: true, phone: true };
 let CREDENTIAL_PROMPTS = { ...DEFAULT_CREDENTIAL_PROMPTS };
 const MAX_LICENSE_PLATES = 5;
+const GUEST_LINK_CACHE_KEY = 'akuvox_guest_links_by_user';
+const GUEST_ACTION_LABELS = {
+  gate_open: 'Open gate', gate_hold_open: 'Hold gate open', pedestrian_open: 'Pedestrian open',
+  gate_close: 'Close gate', external_lights_on: 'External lights on', external_lights_off: 'External lights off'
+};
 let ALERT_TARGETS = {};
 let DASHBOARD_ACCESS = { can_manage: false, current_user_id: '', current_user_is_admin: false, allowed_user_ids: [], users: [] };
 let EVENT_VISIBILITY = { can_manage: false, rules: {}, users: [] };
 let IMPERSONATION = { can_manage: false, active: false, user_id: '', user_name: '', is_admin: false };
 let USER_SETTINGS_AVAILABLE = false;
+let GUEST_CONFIGURATION = { users: {}, actions: {} };
 let impersonationSaving = false;
 let facePreviewLoadToken = 0;
 
@@ -1034,6 +1041,117 @@ function setUserSettingsStatus(message, tone = 'muted'){
   el.className = message
     ? `small mt-2 ${tone === 'error' ? 'text-danger' : tone === 'success' ? 'text-success' : 'muted'}`
     : 'visually-hidden small mt-2';
+}
+
+function readGuestLink(userId){
+  try { return String(JSON.parse(localStorage.getItem(GUEST_LINK_CACHE_KEY) || '{}')[userId] || ''); }
+  catch (_) { return ''; }
+}
+function rememberGuestLink(userId, url){
+  try { const links = JSON.parse(localStorage.getItem(GUEST_LINK_CACHE_KEY) || '{}'); links[userId] = url; localStorage.setItem(GUEST_LINK_CACHE_KEY, JSON.stringify(links)); }
+  catch (_) {}
+}
+function forgetGuestLink(userId){
+  try { const links = JSON.parse(localStorage.getItem(GUEST_LINK_CACHE_KEY) || '{}'); delete links[userId]; localStorage.setItem(GUEST_LINK_CACHE_KEY, JSON.stringify(links)); }
+  catch (_) {}
+}
+
+function renderGuestAccessForCurrentUser(){
+  const section = document.getElementById('guestAccessUserSection');
+  const toggle = document.getElementById('guest_access_enabled');
+  const options = document.getElementById('guestAccessUserOptions');
+  const actionList = document.getElementById('guestAccessUserActions');
+  const linkStatus = document.getElementById('guestAccessUserLink');
+  const linkValue = document.getElementById('guestAccessUserLinkValue');
+  const saveButton = document.getElementById('saveGuestAccessUserBtn');
+  if (!section || !toggle || !options || !actionList) return;
+  const visible = !SELF_SERVICE_MODE && USER_SETTINGS_AVAILABLE && !!CURRENT?.id && isRegistryUser(CURRENT.id);
+  section.style.display = visible ? '' : 'none';
+  if (!visible) return;
+  const user = GUEST_CONFIGURATION?.users?.[CURRENT.id] || {};
+  const actions = new Set(Array.isArray(user.actions) ? user.actions : []);
+  toggle.checked = !!(user.enabled && user.has_link);
+  options.hidden = !toggle.checked;
+  actionList.replaceChildren();
+  Object.entries(GUEST_ACTION_LABELS).filter(([id]) => GUEST_CONFIGURATION?.actions?.[id]).forEach(([id, label]) => {
+    const row = document.createElement('label'); row.className = 'form-check';
+    const input = document.createElement('input'); input.type = 'checkbox'; input.className = 'form-check-input'; input.name = 'guest_action'; input.value = id; input.checked = actions.has(id);
+    const text = document.createElement('span'); text.className = 'form-check-label ms-1'; text.textContent = label;
+    row.append(input, text); actionList.append(row);
+  });
+  const remembered = readGuestLink(CURRENT.id);
+  if (linkValue) linkValue.value = remembered;
+  const copyButton = document.getElementById('copyGuestAccessUserLinkBtn');
+  if (copyButton) copyButton.hidden = !remembered;
+  if (linkValue) linkValue.hidden = !remembered;
+  if (saveButton) {
+    saveButton.hidden = !toggle.checked && !user.has_link;
+    saveButton.textContent = toggle.checked ? 'Save guest access' : 'Disable guest access';
+  }
+  if (linkStatus) linkStatus.textContent = user.has_link
+    ? (remembered ? `Link saved in this browser: ${remembered}` : 'Guest link is active. The full link is remembered only in the browser that created it.')
+    : 'No guest link has been created for this user yet.';
+}
+
+function toggleGuestAccessOptions(toggle){
+  const options = document.getElementById('guestAccessUserOptions');
+  const button = document.getElementById('saveGuestAccessUserBtn');
+  const user = GUEST_CONFIGURATION?.users?.[CURRENT?.id] || {};
+  if (options) options.hidden = !toggle.checked;
+  if (button) {
+    button.hidden = !toggle.checked && !user.has_link;
+    button.textContent = toggle.checked ? 'Save guest access' : 'Disable guest access';
+  }
+}
+
+async function copyGuestAccessUserLink(){
+  const value = document.getElementById('guestAccessUserLinkValue')?.value || '';
+  if (!value) return;
+  try {
+    await navigator.clipboard.writeText(value);
+    const status = document.getElementById('guestAccessUserStatus');
+    if (status) { status.textContent = 'Guest link copied.'; status.className = 'small mt-2 text-success'; }
+  } catch (_) {
+    const input = document.getElementById('guestAccessUserLinkValue');
+    input?.select();
+    const status = document.getElementById('guestAccessUserStatus');
+    if (status) { status.textContent = 'Select and copy the guest link from the field above.'; status.className = 'small mt-2 muted'; }
+  }
+}
+
+async function saveGuestAccessForCurrentUser(){
+  if (!CURRENT?.id || !USER_SETTINGS_AVAILABLE) return;
+  const enabled = !!document.getElementById('guest_access_enabled')?.checked;
+  const actions = [...document.querySelectorAll('input[name="guest_action"]:checked')].map(input => input.value);
+  const current = GUEST_CONFIGURATION?.users?.[CURRENT.id] || {};
+  const button = document.getElementById('saveGuestAccessUserBtn');
+  const status = document.getElementById('guestAccessUserStatus');
+  const setStatus = (text, error = false) => { if (status) { status.textContent = text; status.className = `small mt-2 ${error ? 'text-danger' : 'text-success'}`; } };
+  if (button) button.disabled = true;
+  try {
+    if (!enabled) {
+      if (current.has_link) await apiPost(API_GUEST_ADMIN, {operation:'revoke_link', user_id:CURRENT.id});
+      forgetGuestLink(CURRENT.id); delete GUEST_CONFIGURATION.users[CURRENT.id];
+      setStatus('Guest access disabled and its link revoked.');
+    } else if (!actions.length) {
+      setStatus('Select at least one action before enabling guest access.', true); return;
+    } else if (current.has_link) {
+      await apiPost(API_GUEST_ADMIN, {operation:'set_grants', user_id:CURRENT.id, actions});
+      GUEST_CONFIGURATION.users[CURRENT.id] = {...current, enabled:true, has_link:true, actions};
+      setStatus('Guest access and allowed actions saved.');
+    } else {
+      const result = await apiPost(API_GUEST_ADMIN, {operation:'create_link', user_id:CURRENT.id, actions});
+      if (!result?.url) throw new Error('The link was created, but no link address was returned.');
+      rememberGuestLink(CURRENT.id, result.url);
+      GUEST_CONFIGURATION.users[CURRENT.id] = {enabled:true, has_link:true, actions};
+      setStatus('Guest link created and saved in this browser. Copy it below to share it.');
+    }
+    renderGuestAccessForCurrentUser();
+  } catch (err) {
+    setStatus(err?.message || 'Unable to save guest access.', true);
+  } finally {
+    if (button) button.disabled = false;
+  }
 }
 
 function sanitizeImpersonation(raw){
@@ -2225,6 +2343,8 @@ async function load(){
       try {
         const settingsResp = await apiGet(API_SETTINGS);
         USER_SETTINGS_AVAILABLE = true;
+        GUEST_CONFIGURATION = settingsResp?.guest_configuration && typeof settingsResp.guest_configuration === 'object'
+          ? settingsResp.guest_configuration : {users:{}, actions:{}};
         ALERT_TARGETS = settingsResp?.alerts?.targets || {};
         DASHBOARD_ACCESS = sanitizeDashboardAccess(settingsResp?.dashboard_access);
         EVENT_VISIBILITY = sanitizeEventVisibility(settingsResp?.event_visibility);
@@ -2233,6 +2353,7 @@ async function load(){
         if (handleAuthError(err)) return;
         console.warn('Failed to load notification settings', err);
         USER_SETTINGS_AVAILABLE = false;
+        GUEST_CONFIGURATION = {users:{}, actions:{}};
         ALERT_TARGETS = {};
         DASHBOARD_ACCESS = sanitizeDashboardAccess(null);
         EVENT_VISIBILITY = sanitizeEventVisibility(null);
@@ -2498,6 +2619,7 @@ function fillForm(){
   applySelfServiceMode();
   refreshNotifyState();
   renderUserAdminSettings();
+  renderGuestAccessForCurrentUser();
   if (CREDENTIAL_PROMPTS.face && hasExistingFace()) {
     showPanel('local');
   }
@@ -3028,6 +3150,28 @@ function showPanel(which){
       <select id="ha_user_id" class="form-select"></select>
       <div class="form-text muted">Links Home Assistant gate opens to this access-control user for access notifications.</div>
     </div>
+
+    <section class="card mb-3" id="guestAccessUserSection" style="display:none;">
+      <div class="card-body">
+        <h2 class="h5">Guest access</h2>
+        <div class="form-check">
+          <input class="form-check-input" type="checkbox" id="guest_access_enabled" onchange="toggleGuestAccessOptions(this)">
+          <label class="form-check-label" for="guest_access_enabled">Enable guest access for this user</label>
+        </div>
+        <div id="guestAccessUserOptions" hidden>
+          <p class="form-text muted">Choose the controls this person can use through their private guest link.</p>
+          <div id="guestAccessUserActions" class="d-grid gap-1"></div>
+          <label class="form-label mt-3" for="guestAccessUserLinkValue">Guest link</label>
+          <div class="input-group">
+            <input class="form-control" id="guestAccessUserLinkValue" type="text" readonly autocomplete="off">
+            <button class="btn btn-outline-secondary" type="button" id="copyGuestAccessUserLinkBtn" onclick="copyGuestAccessUserLink()">Copy</button>
+          </div>
+          <div class="form-text muted" id="guestAccessUserLink"></div>
+        </div>
+        <button type="button" class="btn btn-primary mt-3" id="saveGuestAccessUserBtn" onclick="saveGuestAccessForCurrentUser()">Save guest access</button>
+        <div id="guestAccessUserStatus" class="small mt-2" role="status"></div>
+      </div>
+    </section>
 
     <div class="mb-3" id="userAdminSettingsSection" style="display:none;">
       <div class="form-check mb-2" id="dashboardAccessProfileRow">

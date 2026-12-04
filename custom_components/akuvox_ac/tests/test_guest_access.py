@@ -549,6 +549,28 @@ def test_manual_guest_control_event_is_recorded_for_alert_flow():
     assert calls[0]["Event"] == "Steve held the gate open"
     assert calls[0]["Result"] == "Access Granted"
     assert calls[0]["UserID"] == "HA001"
+    assert calls[0]["GuestAction"] == "gate_hold_open"
+
+
+@pytest.mark.parametrize("action", ["external_lights_on", "external_lights_off"])
+def test_guest_light_action_is_logged_without_notifications(action):
+    calls = []
+
+    class Coordinator:
+        device_name = "Gate"
+        health = {}
+
+        async def async_handle_manual_event(self, event):
+            calls.append(dict(event))
+
+    hass = SimpleNamespace(data={"akuvox_ac": {"access_history": http_module.AccessHistory()}})
+    root = {"gate-entry": {"coordinator": Coordinator(), "device_name": "Gate"}}
+    asyncio.run(http_module._record_guest_action(
+        hass, root, entry_id="gate-entry", user_id="HA001", user_name="Debs", action=action
+    ))
+
+    assert calls[0]["GuestAction"] == action
+    assert calls[0]["_skip_notifications"] is True
 
 
 def test_anpr_departure_is_logged_without_opening_gate(monkeypatch):
@@ -628,10 +650,16 @@ def test_guest_and_dashboard_control_pages_are_wired_without_exposing_secrets():
     assert "guestCreateLinkBtn" in settings_html
     assert "anprCreateBtn" in settings_html
     assert "hasLightsOn && hasLightsOff" in guest_js
-    assert "Outside lights are ON — tap to turn off" in guest_js
-    assert "Outside lights are OFF — tap to turn on" in guest_js
+    assert "Outside lights" in guest_js
+    assert "lightsState === 'on' ? 'ON'" in guest_js
+    assert "Open gate" in guest_js
+    assert "Hold gate open" in guest_js
+    assert "Pedestrian gate" in guest_js
+    assert "Close gate" in guest_js
     assert "external_lights_state" in guest_js
     assert 'button.lights-toggle[data-lights-state="on"]' in guest_html
+    assert "grid-template-columns:repeat(2,minmax(0,1fr))" in guest_html
+    assert "icon.className = 'icon'" in guest_js
     assert 'id="dashboardGuestControls"' in dashboard_html
     assert "renderGuestControls(state.guest_controls)" in dashboard_html
     assert "localStorage" not in guest_js
@@ -640,3 +668,46 @@ def test_guest_and_dashboard_control_pages_are_wired_without_exposing_secrets():
         "action": "gate_close", "service": "homeassistant.turn_off",
         "entity_id": "switch.gate", "entry_id": "gate-entry",
     }) is None
+
+
+def test_mobile_user_editor_has_per_user_guest_access_controls_without_secret_api_fields():
+    www = Path(http_module.STATIC_ROOT)
+    users_html = (www / "users-mob.html").read_text(encoding="utf-8")
+    http_source = Path(http_module.__file__).read_text(encoding="utf-8")
+    assert 'id="guest_access_enabled"' in users_html
+    assert 'Enable guest access for this user' in users_html
+    assert 'id="guestAccessUserOptions" hidden' in users_html
+    assert 'id="guestAccessUserActions"' in users_html
+    assert 'id="copyGuestAccessUserLinkBtn"' in users_html
+    assert "operation:'create_link'" in users_html
+    assert "operation:'set_grants'" in users_html
+    assert "operation:'revoke_link'" in users_html
+    assert "akuvox_guest_links_by_user" in users_html
+    assert '"has_link": bool(value.get("secret_hash"))' in http_source
+    assert '"secret_hash": value.get("secret_hash")' not in http_source
+
+
+def test_admin_settings_expose_only_guest_link_presence_not_secret(monkeypatch):
+    settings = SimpleNamespace(data={
+        "guest_users": {"HA014": {"enabled": True, "actions": ["gate_open"], "secret_hash": "private-hash"}},
+        "guest_actions": {}, "anpr_cameras": {},
+    })
+    root = {"settings_store": settings}
+    hass = SimpleNamespace(data={http_module.DOMAIN: root})
+    monkeypatch.setattr(http_module, "_request_can_access_dashboard", lambda *_: True)
+    monkeypatch.setattr(http_module, "_request_can_manage_dashboard_access", lambda *_: True)
+    monkeypatch.setattr(http_module, "_serialize_devices", lambda *_: ([], False))
+    async def empty_payload(*_args, **_kwargs):
+        return {}
+    monkeypatch.setattr(http_module, "_dashboard_access_payload", empty_payload)
+    monkeypatch.setattr(http_module, "_dashboard_impersonation_payload", empty_payload)
+    monkeypatch.setattr(http_module, "_settings_event_visibility_payload", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(http_module.web, "json_response", lambda payload, **_kwargs: payload)
+
+    class Request:
+        app = {"hass": hass}
+
+    response = asyncio.run(http_module.AkuvoxUISettings().get(Request()))
+    user = response["guest_configuration"]["users"]["HA014"]
+    assert user == {"enabled": True, "has_link": True, "actions": ["gate_open"]}
+    assert "secret_hash" not in str(response)

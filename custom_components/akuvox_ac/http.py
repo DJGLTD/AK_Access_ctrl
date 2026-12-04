@@ -5910,6 +5910,7 @@ class AkuvoxUISettings(HomeAssistantView):
             guest_configuration["users"] = {
                 str(user_id): {
                     "enabled": bool(value.get("enabled")),
+                    "has_link": bool(value.get("secret_hash")),
                     "actions": sorted(normalize_guest_grants(value.get("actions"))),
                 }
                 for user_id, value in guest_settings.data["guest_users"].items()
@@ -8158,6 +8159,8 @@ async def _record_guest_action(
     title = f"{user_name} {label}"
     event = {
         "_source": "guest_control",
+        "GuestAction": action,
+        "_skip_notifications": action in {"external_lights_on", "external_lights_off"},
         "_category": "access",
         "_device": _best_name(coord, bucket),
         "_device_id": entry_id,

@@ -1992,6 +1992,10 @@ class AkuvoxCoordinator(DataUpdateCoordinator):
         event: Optional[Dict[str, Any]],
         user_name: Optional[str] = None,
     ) -> str:
+        if isinstance(event, dict) and event.get("_source") == "guest_control":
+            action = _safe_str(event.get("Event")).strip().rstrip(".")
+            if action:
+                return f"{action}."
         who = user_name
         if not who and isinstance(event, dict):
             who = self._extract_event_user_name(event) or self._extract_event_user_id(event)

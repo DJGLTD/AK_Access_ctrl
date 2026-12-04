@@ -3,6 +3,14 @@
   const message = document.getElementById('message');
   const sessionUrl = '/api/akuvox_ac/guest/session';
   const actionUrl = '/api/akuvox_ac/guest/action';
+  const actionButtonLabels = {
+    gate_open: ['Open gate', 'Unlock the main gate', '↗'],
+    gate_hold_open: ['Hold gate open', 'Keep the gate open', 'Ⅱ'],
+    pedestrian_open: ['Pedestrian gate', 'Open the pedestrian entrance', '↗'],
+    gate_close: ['Close gate', 'Close the main gate', '⌑'],
+    external_lights_on: ['Outside lights', 'Turn the lights on', '☼'],
+    external_lights_off: ['Outside lights', 'Turn the lights off', '☼'],
+  };
 
   function setMessage(text, error = false) {
     message.textContent = text;
@@ -18,17 +26,32 @@
       button.type = 'button';
       button.className = isLights ? 'lights-toggle' : '';
       button.setAttribute('aria-live', isLights ? 'polite' : 'off');
+      const icon = document.createElement('span');
+      icon.className = 'icon';
+      icon.setAttribute('aria-hidden', 'true');
+      const title = document.createElement('span');
+      title.className = 'title';
+      const detail = document.createElement('small');
+      button.append(icon, title, detail);
       const updateLightsButton = () => {
         button.dataset.lightsState = lightsState || 'unknown';
         button.setAttribute('aria-pressed', lightsState === 'on' ? 'true' : 'false');
-        button.textContent = lightsState === 'on'
-          ? 'Outside lights are ON — tap to turn off'
+        icon.textContent = '☼';
+        title.textContent = `Outside lights · ${lightsState === 'on' ? 'ON' : lightsState === 'off' ? 'OFF' : 'UNKNOWN'}`;
+        detail.textContent = lightsState === 'on' ? 'Tap to turn off' : 'Tap to turn on';
+        button.setAttribute('aria-label', lightsState === 'on'
+          ? 'Outside lights are on. Tap to turn them off.'
           : lightsState === 'off'
-            ? 'Outside lights are OFF — tap to turn on'
-            : 'Outside lights state unavailable — tap to turn on';
+            ? 'Outside lights are off. Tap to turn them on.'
+            : 'Outside lights state unavailable. Tap to turn them on.');
       };
       if (isLights) updateLightsButton();
-      else button.textContent = item.label;
+      else {
+        const [label, description, glyph] = actionButtonLabels[item.id] || [item.label, 'Send this request', '›'];
+        icon.textContent = glyph;
+        title.textContent = label;
+        detail.textContent = description;
+      }
       button.addEventListener('click', async () => {
         button.disabled = true;
         const actionId = isLights
