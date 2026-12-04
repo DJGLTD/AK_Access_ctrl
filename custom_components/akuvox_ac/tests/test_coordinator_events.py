@@ -360,6 +360,24 @@ def test_dispatch_notification_appends_system_event_on_failure():
         ({"UserName": "Alice", "Type": "Call"}, "Alice opened the gate via Call."),
         ({"UserName": "Alice", "Type": "DTMF"}, "Alice opened the gate via Call."),
         ({"UserName": "Alice", "Type": "Unknown"}, "Alice opened the gate."),
+        (
+            {
+                "UserName": "Debs",
+                "Event": "Debs turned the external lights on",
+                "Type": "Third-party control",
+                "_source": "guest_control",
+            },
+            "Debs turned the external lights on.",
+        ),
+        (
+            {
+                "UserName": "Debs",
+                "Event": "Debs turned the external lights off",
+                "Type": "Third-party control",
+                "_source": "guest_control",
+            },
+            "Debs turned the external lights off.",
+        ),
     ],
 )
 def test_send_alert_notification_includes_access_method(event, expected_message):
@@ -379,6 +397,28 @@ def test_send_alert_notification_includes_access_method(event, expected_message)
 
     assert coord.hass.services.calls[0]["data"]["message"] == expected_message
     assert storage.data["notification_diagnostics"][0]["message"] == expected_message
+
+
+@pytest.mark.parametrize("action", ["external_lights_on", "external_lights_off"])
+def test_guest_light_actions_do_not_dispatch_phone_notifications(action):
+    storage = _StorageStub()
+    coord = _build_coordinator(_APIStub([]), storage)
+    coord.events = []
+    coord.hass.services = _ServiceStub()
+    event = {
+        "_source": "guest_control",
+        "_skip_notifications": True,
+        "GuestAction": action,
+        "Event": f"Debs turned the external lights {'on' if action.endswith('_on') else 'off'}",
+        "Result": "Access Granted",
+        "Type": "Third-party control",
+        "UserID": "HA014",
+        "UserName": "Debs",
+    }
+
+    asyncio.run(coord._handle_door_event(event, ["mobile_app_admin_phone"]))
+
+    assert coord.hass.services.calls == []
 
 
 def test_send_alert_notification_records_system_notification():
