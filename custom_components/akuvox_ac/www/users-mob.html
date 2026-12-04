@@ -701,6 +701,7 @@ const DEFAULT_CREDENTIAL_PROMPTS = { code: true, token: true, anpr: false, face:
 let CREDENTIAL_PROMPTS = { ...DEFAULT_CREDENTIAL_PROMPTS };
 const MAX_LICENSE_PLATES = 5;
 const GUEST_LINK_CACHE_KEY = 'akuvox_guest_links_by_user';
+const GUEST_LINKS_SESSION = Object.create(null);
 const GUEST_ACTION_LABELS = {
   gate_open: 'Open gate', gate_hold_open: 'Hold gate open', pedestrian_open: 'Pedestrian open',
   gate_close: 'Close gate', external_lights_on: 'External lights on', external_lights_off: 'External lights off'
@@ -1044,14 +1045,17 @@ function setUserSettingsStatus(message, tone = 'muted'){
 }
 
 function readGuestLink(userId){
+  if (GUEST_LINKS_SESSION[userId]) return GUEST_LINKS_SESSION[userId];
   try { return String(JSON.parse(localStorage.getItem(GUEST_LINK_CACHE_KEY) || '{}')[userId] || ''); }
   catch (_) { return ''; }
 }
 function rememberGuestLink(userId, url){
+  GUEST_LINKS_SESSION[userId] = url;
   try { const links = JSON.parse(localStorage.getItem(GUEST_LINK_CACHE_KEY) || '{}'); links[userId] = url; localStorage.setItem(GUEST_LINK_CACHE_KEY, JSON.stringify(links)); }
   catch (_) {}
 }
 function forgetGuestLink(userId){
+  delete GUEST_LINKS_SESSION[userId];
   try { const links = JSON.parse(localStorage.getItem(GUEST_LINK_CACHE_KEY) || '{}'); delete links[userId]; localStorage.setItem(GUEST_LINK_CACHE_KEY, JSON.stringify(links)); }
   catch (_) {}
 }
@@ -1064,6 +1068,7 @@ function renderGuestAccessForCurrentUser(){
   const linkStatus = document.getElementById('guestAccessUserLink');
   const linkValue = document.getElementById('guestAccessUserLinkValue');
   const saveButton = document.getElementById('saveGuestAccessUserBtn');
+  const revealButton = document.getElementById('showGuestAccessUserLinkBtn');
   if (!section || !toggle || !options || !actionList) return;
   const visible = !SELF_SERVICE_MODE && USER_SETTINGS_AVAILABLE && !!CURRENT?.id && isRegistryUser(CURRENT.id);
   section.style.display = visible ? '' : 'none';
@@ -1084,12 +1089,13 @@ function renderGuestAccessForCurrentUser(){
   const copyButton = document.getElementById('copyGuestAccessUserLinkBtn');
   if (copyButton) copyButton.hidden = !remembered;
   if (linkValue) linkValue.hidden = !remembered;
+  if (revealButton) revealButton.hidden = !user.has_link || !!remembered;
   if (saveButton) {
     saveButton.hidden = !toggle.checked && !user.has_link;
     saveButton.textContent = toggle.checked ? 'Save guest access' : 'Disable guest access';
   }
   if (linkStatus) linkStatus.textContent = user.has_link
-    ? (remembered ? `Link saved in this browser: ${remembered}` : 'Guest link is active. The full link is remembered only in the browser that created it.')
+    ? (remembered ? 'Guest link is available in this browser.' : 'The existing URL cannot be recovered. Create a replacement link here; the previous link will stop working.')
     : 'No guest link has been created for this user yet.';
 }
 
@@ -1116,6 +1122,34 @@ async function copyGuestAccessUserLink(){
     input?.select();
     const status = document.getElementById('guestAccessUserStatus');
     if (status) { status.textContent = 'Select and copy the guest link from the field above.'; status.className = 'small mt-2 muted'; }
+  }
+}
+
+async function createGuestAccessLinkOnThisDevice(){
+  if (!CURRENT?.id || !USER_SETTINGS_AVAILABLE) return;
+  const user = GUEST_CONFIGURATION?.users?.[CURRENT.id] || {};
+  if (!user.has_link || !document.getElementById('guest_access_enabled')?.checked) return;
+  const actions = [...document.querySelectorAll('input[name="guest_action"]:checked')].map(input => input.value);
+  if (!actions.length) {
+    const status = document.getElementById('guestAccessUserStatus');
+    if (status) { status.textContent = 'Select at least one action before replacing the link.'; status.className = 'small mt-2 text-danger'; }
+    return;
+  }
+  if (!window.confirm(`Create a replacement guest link for ${CURRENT.name || CURRENT.id}? The existing link will stop working immediately.`)) return;
+  const button = document.getElementById('showGuestAccessUserLinkBtn');
+  const status = document.getElementById('guestAccessUserStatus');
+  if (button) button.disabled = true;
+  try {
+    const result = await apiPost(API_GUEST_ADMIN, {operation:'create_link', user_id:CURRENT.id, actions});
+    if (!result?.url) throw new Error('The new link was created, but no link address was returned.');
+    rememberGuestLink(CURRENT.id, result.url);
+    GUEST_CONFIGURATION.users[CURRENT.id] = {...user, enabled:true, has_link:true, actions};
+    renderGuestAccessForCurrentUser();
+    if (status) { status.textContent = 'Replacement link created. The old link is revoked; copy and share this new link.'; status.className = 'small mt-2 text-success'; }
+  } catch (err) {
+    if (status) { status.textContent = err?.message || 'Unable to create a replacement link.'; status.className = 'small mt-2 text-danger'; }
+  } finally {
+    if (button) button.disabled = false;
   }
 }
 
@@ -3167,6 +3201,7 @@ function showPanel(which){
             <button class="btn btn-outline-secondary" type="button" id="copyGuestAccessUserLinkBtn" onclick="copyGuestAccessUserLink()">Copy</button>
           </div>
           <div class="form-text muted" id="guestAccessUserLink"></div>
+          <button type="button" class="btn btn-outline-warning mt-2" id="showGuestAccessUserLinkBtn" onclick="createGuestAccessLinkOnThisDevice()" hidden>Create a new link on this device</button>
         </div>
         <button type="button" class="btn btn-primary mt-3" id="saveGuestAccessUserBtn" onclick="saveGuestAccessForCurrentUser()">Save guest access</button>
         <div id="guestAccessUserStatus" class="small mt-2" role="status"></div>

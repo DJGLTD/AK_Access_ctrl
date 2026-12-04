@@ -281,6 +281,43 @@ def test_guest_link_secret_can_be_verified_without_persisting_plaintext(monkeypa
     assert body["url"].count("#") == 1
 
 
+def test_replacing_guest_link_revokes_old_secret_and_sessions(monkeypatch):
+    old_secret = "old-secret-value"
+    settings = SimpleNamespace(data={
+        "guest_users": {"HA001": {"enabled": True, "actions": ["gate_open"], "secret_hash": hash_guest_secret(old_secret)}},
+        "guest_actions": {
+            "gate_open": {"action": "gate_open", "mode": "service", "service": "switch.turn_on", "entity_id": "switch.gate", "entry_id": "gate-entry"},
+        }, "anpr_cameras": {},
+    }, saved=0)
+    async def save(): settings.saved += 1
+    settings.async_save = save
+    users = SimpleNamespace(get=lambda user_id, default=None: {"name": "Debs"} if user_id == "HA001" else default)
+    root = {
+        "settings_store": settings,
+        "users_store": users,
+        "gate-entry": {},
+        "guest_sessions": {"active-session": {"user_id": "HA001"}},
+    }
+    hass = SimpleNamespace(data={"akuvox_ac": root})
+
+    class Request:
+        app = {"hass": hass}
+        headers = {}
+        async def json(self):
+            return {"operation": "create_link", "user_id": "HA001", "actions": ["gate_open"]}
+
+    monkeypatch.setattr(http_module, "_request_can_manage_dashboard_access", lambda *_: True)
+    monkeypatch.setattr(http_module, "get_url", lambda *_args, **_kwargs: "https://example.ui.nabu.casa")
+    response = asyncio.run(http_module.AkuvoxGuestAdmin().post(Request()))
+    body = response["args"][0]
+    new_secret = body["url"].split("#", 1)[1]
+
+    assert settings.saved == 1
+    assert not verify_guest_secret(old_secret, settings.data["guest_users"]["HA001"]["secret_hash"])
+    assert verify_guest_secret(new_secret, settings.data["guest_users"]["HA001"]["secret_hash"])
+    assert "active-session" not in root["guest_sessions"]
+
+
 def test_guest_link_requires_configured_public_https_before_rotating(monkeypatch):
     settings = SimpleNamespace(data={"guest_users": {}, "guest_actions": {
         "gate_open": {"action": "gate_open", "mode": "service", "service": "switch.turn_on", "entity_id": "switch.gate", "entry_id": "gate-entry"},
@@ -679,6 +716,9 @@ def test_mobile_user_editor_has_per_user_guest_access_controls_without_secret_ap
     assert 'id="guestAccessUserOptions" hidden' in users_html
     assert 'id="guestAccessUserActions"' in users_html
     assert 'id="copyGuestAccessUserLinkBtn"' in users_html
+    assert 'id="showGuestAccessUserLinkBtn"' in users_html
+    assert "createGuestAccessLinkOnThisDevice" in users_html
+    assert "The existing link will stop working immediately." in users_html
     assert "operation:'create_link'" in users_html
     assert "operation:'set_grants'" in users_html
     assert "operation:'revoke_link'" in users_html
