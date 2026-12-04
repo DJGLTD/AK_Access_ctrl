@@ -17,6 +17,7 @@
   };
   let gateState = null;
   let lightsState = null;
+  let customToggleStates = {};
   let gateButton = null;
   let lightsButton = null;
   let busy = false;
@@ -37,7 +38,9 @@
     accessDenied.hidden = false;
   }
 
-  function actionConfirmation(actionId) {
+  function actionConfirmation(actionId, customLabel = '') {
+    const customMatch = /^custom_[a-z0-9_]+_(on|off)$/.exec(actionId);
+    if (customMatch && customLabel) return `${customLabel} turned ${customMatch[1]}`;
     return ({
       gate_open: 'Gate opened',
       gate_close: 'Gate closed',
@@ -96,13 +99,31 @@
         : 'Outside lights state unavailable. Tap to turn them on.');
   }
 
+  function updateCustomToggleButton(button, toggleId, label) {
+    if (!button) return;
+    const state = customToggleStates[toggleId];
+    button.dataset.lightsState = ['on', 'off'].includes(state) ? state : 'unknown';
+    button.disabled = busy;
+    button.setAttribute('aria-pressed', state === 'on' ? 'true' : 'false');
+    button.querySelector('.icon').textContent = '☼';
+    button.querySelector('.title').textContent = `${label} · ${state === 'on' ? 'ON' : state === 'off' ? 'OFF' : 'UNKNOWN'}`;
+    button.querySelector('small').textContent = state === 'on' ? 'Tap to turn off' : 'Tap to turn on';
+    button.setAttribute('aria-label', state === 'on'
+      ? `${label} are on. Tap to turn them off.`
+      : state === 'off' ? `${label} are off. Tap to turn them on.` : `${label} state unavailable. Tap to turn it on.`);
+  }
+
   function applyStates(result) {
     if (result && Object.prototype.hasOwnProperty.call(result, 'gate_state')) {
       gateState = ['open', 'closed'].includes(result.gate_state) ? result.gate_state : null;
     }
     if (['on', 'off'].includes(result?.external_lights_state)) lightsState = result.external_lights_state;
+    if (result?.custom_toggle_states && typeof result.custom_toggle_states === 'object') {
+      customToggleStates = {...customToggleStates, ...result.custom_toggle_states};
+    }
     updateGateButton();
     updateLightsButton();
+    controls.querySelectorAll('[data-custom-toggle]').forEach(button => updateCustomToggleButton(button, button.dataset.customToggle, button.dataset.customLabel));
   }
 
   async function refreshStates() {
@@ -114,10 +135,14 @@
     } catch (_) {}
   }
 
-  function addActionButton(item, {isLights = false, isGate = false} = {}) {
+  function addActionButton(item, {isLights = false, isGate = false, customToggleId = '', customToggleLabel = ''} = {}) {
     const button = document.createElement('button');
     button.type = 'button';
-    button.className = isLights ? 'lights-toggle' : isGate ? 'gate-toggle' : '';
+    button.className = isLights || customToggleId ? 'lights-toggle' : isGate ? 'gate-toggle' : '';
+    if (customToggleId) {
+      button.dataset.customToggle = customToggleId;
+      button.dataset.customLabel = customToggleLabel;
+    }
     const icon = document.createElement('span');
     icon.className = 'icon';
     icon.setAttribute('aria-hidden', 'true');
@@ -128,6 +153,8 @@
     if (isLights) {
       lightsButton = button;
       updateLightsButton();
+    } else if (customToggleId) {
+      updateCustomToggleButton(button, customToggleId, customToggleLabel);
     } else if (isGate) {
       gateButton = button;
       updateGateButton();
@@ -143,8 +170,11 @@
       busy = true;
       updateGateButton();
       updateLightsButton();
+      controls.querySelectorAll('[data-custom-toggle]').forEach(toggleButton => updateCustomToggleButton(toggleButton, toggleButton.dataset.customToggle, toggleButton.dataset.customLabel));
       const actionId = isLights
         ? (lightsState === 'on' ? 'external_lights_off' : 'external_lights_on')
+        : customToggleId
+          ? (customToggleStates[customToggleId] === 'on' ? `custom_${customToggleId}_off` : `custom_${customToggleId}_on`)
         : isGate
           ? (gateState === 'open' ? 'gate_close' : 'gate_open')
           : item.id;
@@ -158,7 +188,7 @@
         if (response.status === 401 || response.status === 403) { showAccessDenied(); return; }
         if (!response.ok || !result.ok) throw new Error(result.error || 'Action failed');
         applyStates(result);
-        setMessage(actionConfirmation(actionId));
+        setMessage(actionConfirmation(actionId, customToggleLabel));
         if (!isLights) window.setTimeout(refreshStates, 700);
       } catch (error) {
         setMessage(error.message === 'guest session expired' ? 'Access denied' : error.message || 'Action failed.', true);
@@ -166,12 +196,13 @@
         busy = false;
         updateGateButton();
         updateLightsButton();
+        controls.querySelectorAll('[data-custom-toggle]').forEach(toggleButton => updateCustomToggleButton(toggleButton, toggleButton.dataset.customToggle, toggleButton.dataset.customLabel));
       }
     });
     controls.append(button);
   }
 
-  function render(actions, initialLightsState = null, initialGateState = null) {
+  function render(actions, initialLightsState = null, initialGateState = null, initialCustomToggleStates = {}) {
     controls.replaceChildren();
     gateState = ['open', 'closed'].includes(initialGateState) ? initialGateState : null;
     lightsState = ['on', 'off'].includes(initialLightsState) ? initialLightsState : null;
@@ -179,13 +210,21 @@
     lightsButton = null;
     const available = Array.isArray(actions) ? actions : [];
     const actionIds = new Set(available.map(item => item?.id));
+    customToggleStates = initialCustomToggleStates && typeof initialCustomToggleStates === 'object' ? initialCustomToggleStates : {};
     const hasLightsToggle = actionIds.has('external_lights_on') && actionIds.has('external_lights_off');
     const hasGateToggle = actionIds.has('gate_open') && actionIds.has('gate_close');
     if (hasLightsToggle) addActionButton({id:'external_lights_on'}, {isLights:true});
     if (hasGateToggle) addActionButton({id:'gate_toggle'}, {isGate:true});
+    const customIds = new Set(available.map(item => item?.toggle_id).filter(Boolean));
+    for (const toggleId of customIds) {
+      const onItem = available.find(item => item?.id === `custom_${toggleId}_on`);
+      const offItem = available.find(item => item?.id === `custom_${toggleId}_off`);
+      if (onItem && offItem) addActionButton(onItem, {customToggleId:toggleId, customToggleLabel:onItem.toggle_label || onItem.label});
+    }
     for (const item of available) {
       if (hasLightsToggle && ['external_lights_on', 'external_lights_off'].includes(item?.id)) continue;
       if (hasGateToggle && ['gate_open', 'gate_close'].includes(item?.id)) continue;
+      if (item?.toggle_id) continue;
       if (item?.id === 'gate_close') continue;
       addActionButton(item);
     }
@@ -235,7 +274,7 @@
       document.title = heading;
       updateGreeting(result.user_name);
       window.setInterval(() => updateGreeting(result.user_name), 60000);
-      render(result.actions, result.external_lights_state, result.gate_state);
+      render(result.actions, result.external_lights_state, result.gate_state, result.custom_toggle_states);
       window.setInterval(refreshStates, 3000);
     } catch (error) {
       if (error.message === 'guest session expired' || error.message === 'invalid guest link' || error.message === 'guest link revoked') {

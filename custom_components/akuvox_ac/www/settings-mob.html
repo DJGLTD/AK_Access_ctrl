@@ -615,6 +615,48 @@ async function saveGuestPageTitle(){
   }
 }
 
+function renderGuestCustomToggles(){
+  const host = document.getElementById('guestCustomToggleList');
+  const entrySelect = document.getElementById('guestCustomToggleEntry');
+  if (!host || !entrySelect) return;
+  const selected = entrySelect.value;
+  entrySelect.innerHTML = DEVICES.filter(device => device.entry_id || device.id).map(device => {
+    const id = String(device.entry_id || device.id);
+    return `<option value="${escapeHtml(id)}">${escapeHtml(device.name || device.display_name || id)}</option>`;
+  }).join('');
+  if ([...entrySelect.options].some(option => option.value === selected)) entrySelect.value = selected;
+  const toggles = SETTINGS_DATA.guest_configuration?.custom_toggles || [];
+  host.innerHTML = toggles.map(toggle => `<div class="border rounded p-2 mb-2"><div><strong>${escapeHtml(toggle.label)}</strong> · ${escapeHtml(toggle.entity_id)}</div><button class="btn btn-sm btn-outline-danger mt-2" type="button" data-remove-guest-toggle="${escapeHtml(toggle.id)}">Remove</button></div>`).join('') || '<p class="muted small mb-0">No custom toggles configured.</p>';
+  host.querySelectorAll('[data-remove-guest-toggle]').forEach(button => button.addEventListener('click', async () => {
+    if (!window.confirm('Remove this toggle from all guest links?')) return;
+    try {
+      await anprAdminPost({operation:'remove_custom_toggle', toggle_id:button.dataset.removeGuestToggle});
+      SETTINGS_DATA.guest_configuration.custom_toggles = toggles.filter(toggle => toggle.id !== button.dataset.removeGuestToggle);
+      renderGuestCustomToggles();
+      document.getElementById('guestCustomToggleStatus').textContent = 'Custom toggle removed from guest access.';
+    } catch (error) {
+      document.getElementById('guestCustomToggleStatus').textContent = error.message || 'Unable to remove the toggle.';
+    }
+  }));
+}
+
+async function saveGuestCustomToggle(){
+  const label = document.getElementById('guestCustomToggleLabel')?.value.trim() || '';
+  const toggleId = label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 32);
+  const status = document.getElementById('guestCustomToggleStatus');
+  try {
+    const result = await anprAdminPost({operation:'set_custom_toggle', toggle_id:toggleId, label, entity_id:document.getElementById('guestCustomToggleEntity').value.trim(), entry_id:document.getElementById('guestCustomToggleEntry').value});
+    const toggles = SETTINGS_DATA.guest_configuration.custom_toggles || [];
+    SETTINGS_DATA.guest_configuration.custom_toggles = toggles.filter(toggle => toggle.id !== result.toggle.id).concat(result.toggle).sort((a,b) => a.label.localeCompare(b.label));
+    status.textContent = 'Custom ON/OFF button saved. Grant it to users in their guest access settings.';
+    status.className = 'small mt-2 text-success';
+    renderGuestCustomToggles();
+  } catch (error) {
+    status.textContent = error.message || 'Unable to save the custom toggle.';
+    status.className = 'small mt-2 text-danger';
+  }
+}
+
 async function resetGuestIpLockouts(){
   if (!window.confirm('Clear all guest link IP lockouts?')) return;
   const status = document.getElementById('guestLockoutStatus');
@@ -2732,6 +2774,7 @@ async function loadData(){
     if (pageTitleInput) pageTitleInput.value = SETTINGS_DATA.guest_configuration.page_title || 'Guest access';
     const lockoutStatus = document.getElementById('guestLockoutStatus');
     if (lockoutStatus) lockoutStatus.textContent = `${Number(SETTINGS_DATA.guest_configuration.active_ip_lockouts || 0)} IP addresses currently locked out.`;
+    renderGuestCustomToggles();
     const rawSchedules = settingsResp?.schedules;
     if (rawSchedules && typeof rawSchedules === 'object'){
       SCHEDULES = {};
@@ -2781,6 +2824,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('deviceSetupType')?.addEventListener('change', renderDeviceSetupType);
   document.getElementById('anprCreateBtn')?.addEventListener('click', createAnprCamera);
   document.getElementById('guestSaveGateStateBtn')?.addEventListener('click', saveGuestGateStateSensor);
+  document.getElementById('guestCustomToggleSaveBtn')?.addEventListener('click', saveGuestCustomToggle);
   document.getElementById('guestSavePageTitleBtn')?.addEventListener('click', saveGuestPageTitle);
   document.getElementById('guestResetLockoutsBtn')?.addEventListener('click', resetGuestIpLockouts);
   const diagnosticsBtn = document.getElementById('openDiagnosticsBtn');
@@ -3145,6 +3189,18 @@ document.addEventListener('DOMContentLoaded', async () => {
       <input class="form-control" id="guestGateStateEntity" placeholder="switch.close_gate" autocomplete="off">
       <button class="btn btn-outline-info mt-2" id="guestSaveGateStateBtn" type="button">Save gate sensor</button>
       <div id="guestGateStateStatus" class="small mt-2 muted" role="status"></div>
+      <hr>
+      <h3 class="h6">Custom ON/OFF buttons</h3>
+      <p class="muted small">Add one state-aware guest control for a Home Assistant light or switch. Users granted this button can turn it both on and off.</p>
+      <label class="form-label" for="guestCustomToggleLabel">Button name</label>
+      <input class="form-control mb-2" id="guestCustomToggleLabel" maxlength="48" placeholder="Garden lights">
+      <label class="form-label" for="guestCustomToggleEntity">Home Assistant light or switch</label>
+      <input class="form-control mb-2" id="guestCustomToggleEntity" placeholder="switch.garden_lights">
+      <label class="form-label" for="guestCustomToggleEntry">Akuvox device for event log</label>
+      <select class="form-select mb-2" id="guestCustomToggleEntry"></select>
+      <button class="btn btn-outline-info" id="guestCustomToggleSaveBtn" type="button">Save custom button</button>
+      <div id="guestCustomToggleStatus" class="small mt-2 muted" role="status"></div>
+      <div id="guestCustomToggleList" class="mt-2"></div>
     </div>
   </div>
 

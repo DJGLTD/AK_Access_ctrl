@@ -34,6 +34,13 @@ GUEST_ACTION_LABELS = {
 
 MAX_HIKVISION_BODY = 5_242_880
 _PLATE_RE = re.compile(r"[^A-Z0-9]")
+_CUSTOM_TOGGLE_ACTION_RE = re.compile(r"custom_([a-z0-9_]{1,32})_(on|off)\Z")
+
+
+def custom_toggle_action_parts(action: Any) -> Optional[tuple[str, str]]:
+    """Return the custom toggle id and direction for a strictly-shaped action id."""
+    match = _CUSTOM_TOGGLE_ACTION_RE.fullmatch(str(action or "").strip())
+    return (match.group(1), match.group(2)) if match else None
 
 
 def new_guest_secret() -> str:
@@ -125,10 +132,21 @@ def hikvision_digest_nonce_count(authorization: str) -> Optional[int]:
 
 
 def normalize_guest_grants(actions: Any) -> Set[str]:
-    """Keep only explicit, supported action grants."""
+    """Keep supported grants and make each on/off toggle pair inseparable."""
     if not isinstance(actions, (list, tuple, set, frozenset)):
         return set()
-    return {str(action).strip() for action in actions if str(action).strip() in ALLOWED_GUEST_ACTIONS}
+    grants = set()
+    for item in actions:
+        action = str(item).strip()
+        parts = custom_toggle_action_parts(action)
+        if action in ALLOWED_GUEST_ACTIONS or parts:
+            grants.add(action)
+        if action in {"external_lights_on", "external_lights_off"}:
+            grants.add("external_lights_off" if action.endswith("_on") else "external_lights_on")
+        elif parts:
+            toggle_id, direction = parts
+            grants.add(f"custom_{toggle_id}_{'off' if direction == 'on' else 'on'}")
+    return grants
 
 
 def normalize_license_plate(value: Any) -> str:
@@ -141,7 +159,8 @@ def sanitize_guest_action_config(value: Any) -> Optional[Dict[str, str]]:
     if not isinstance(value, dict):
         return None
     action = str(value.get("action") or "").strip()
-    if action not in ALLOWED_GUEST_ACTIONS:
+    custom_parts = custom_toggle_action_parts(action)
+    if action not in ALLOWED_GUEST_ACTIONS and not custom_parts:
         return None
     mode = str(value.get("mode") or "service").strip().lower()
     if mode == "akuvox" and action in {"gate_open", "pedestrian_open"}:
@@ -162,6 +181,21 @@ def sanitize_guest_action_config(value: Any) -> Optional[Dict[str, str]]:
     entry_id = str(value.get("entry_id") or "").strip()
     if not entry_id:
         return None
+    if custom_parts:
+        toggle_id, direction = custom_parts
+        label = re.sub(r"\s+", " ", str(value.get("label") or "").strip())
+        expected_service = f"{entity_id.split('.', 1)[0]}.turn_{direction}"
+        if (
+            len(label) < 1 or len(label) > 48
+            or entity_id.split('.', 1)[0] not in {"light", "switch"}
+            or service != expected_service
+        ):
+            return None
+        return {
+            "action": action, "mode": mode, "service": service,
+            "entity_id": entity_id, "entry_id": entry_id,
+            "label": label, "toggle_id": toggle_id,
+        }
     allowed = {
         "gate_open": {"switch.turn_on", "cover.open_cover", "automation.trigger", "script.turn_on"},
         "gate_hold_open": {"switch.turn_on", "automation.trigger", "script.turn_on"},
