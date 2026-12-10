@@ -1371,7 +1371,8 @@ function describeEventForDisplay(event){
     };
   }
   if (normalizedCategory === 'call') {
-    const caller = pickFirstEventText(event, EVENT_CALL_USER_KEYS) || 'Unknown';
+    const direction = getCallDirection(event);
+    const contact = getCallContact(event);
     const fallbackMessage = pickFirstEventText(event, EVENT_DETAIL_KEYS.default) || 'call';
     if (isCloudEvent(event, typeLabel)) {
       return {
@@ -1380,10 +1381,24 @@ function describeEventForDisplay(event){
         highlight: fallbackMessage || typeLabel || label,
       };
     }
+    if (direction) {
+      const directionText = {
+        outgoing: 'Outgoing call',
+        incoming: 'Incoming call',
+        missed: 'Missed call',
+        forwarded: 'Forwarded call',
+      }[direction];
+      const relation = direction === 'outgoing' || direction === 'forwarded' ? 'to' : 'from';
+      const title = `${deviceLabel} - ${directionText}${contact ? ` ${relation} ${contact}` : ''}`;
+      return { category: normalizedCategory, title, highlight: directionText };
+    }
+    if (contact && contact.toLowerCase() !== 'call') {
+      return { category: normalizedCategory, title: `${deviceLabel} - Intercom call - ${contact}`, highlight: contact };
+    }
     return {
       category: normalizedCategory,
-      title: `${deviceLabel} - Call - ${caller}`,
-      highlight: caller || fallbackMessage || typeLabel || label,
+      title: `${deviceLabel} - Intercom call`,
+      highlight: fallbackMessage || typeLabel || label,
     };
   }
   const categoryDetailKeys = EVENT_DETAIL_KEYS[normalizedCategory] || [];
@@ -1421,6 +1436,24 @@ function describeEventForDisplay(event){
     title: parts.join(' - '),
     highlight: fallbackMessage || detail || label,
   };
+}
+
+function getCallDirection(event){
+  const raw = pickFirstEventText(event, ['CallDirection','call_direction','CallType','call_type','Direction','direction','Type','type']);
+  const value = String(raw || '').trim().toLowerCase();
+  if (/^(dialed|dialled|outgoing|outbound)$/.test(value) || /\b(outgoing|outbound|dialed|dialled)\b/.test(value)) return 'outgoing';
+  if (/^(received|incoming|inbound)$/.test(value) || /\b(received|incoming|inbound)\b/.test(value)) return 'incoming';
+  if (/\bmissed\b/.test(value)) return 'missed';
+  if (/\bforwarded\b/.test(value)) return 'forwarded';
+  return '';
+}
+
+function getCallContact(event){
+  const name = pickFirstEventText(event, ['RemoteDisplayName','RemoteName','CallerName','Name','UserName','User','LinkedUserName','linked_user_name']);
+  const number = pickFirstEventText(event, ['RemoteNumber','Number','CallNumber','CallNum','CallNo','number']);
+  if (name && name.toLowerCase() !== 'call') return name;
+  if (number && number.toLowerCase() !== 'call') return number;
+  return name;
 }
 
 function classifyEvent(event, fallbackText){

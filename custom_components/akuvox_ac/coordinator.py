@@ -221,6 +221,7 @@ class AkuvoxCoordinator(DataUpdateCoordinator):
         self._event_poll_unsub: Optional[Callable[[], None]] = None
         self._event_poll_task: Optional[asyncio.Task] = None
         self._relay_refresh_task: Optional[asyncio.Task] = None
+        self._call_log_refresh_at = 0.0
 
     def start_event_polling(self) -> None:
         """Check access events independently of slow health and user refreshes."""
@@ -1614,9 +1615,87 @@ class AkuvoxCoordinator(DataUpdateCoordinator):
             )
             if isinstance(result, list):
                 events = result
+            await self._publish_call_log_history()
         finally:
             self.async_update_listeners()
         return events
+
+    async def _publish_call_log_history(self) -> None:
+        """Publish direction-aware call-log records into shared event history."""
+        now_monotonic = time.monotonic()
+        if now_monotonic - self._call_log_refresh_at < 15:
+            return
+        self._call_log_refresh_at = now_monotonic
+
+        try:
+            device_type = str((self.health or {}).get("device_type") or "").strip().lower()
+            if device_type and device_type != "intercom":
+                return
+            raw_items = await self.api.call_log()
+        except Exception as err:
+            _LOGGER.debug("Failed to refresh call history for %s: %s", self.entry_id, _safe_str(err))
+            return
+
+        if isinstance(raw_items, dict):
+            raw_items = [raw_items]
+        if not isinstance(raw_items, list):
+            return
+
+        root = self.hass.data.get(DOMAIN, {}) or {}
+        history = root.get("access_history")
+        if history is None or not hasattr(history, "ingest"):
+            return
+        try:
+            limit = access_history_storage_limit(root)
+        except Exception:
+            limit = DEFAULT_ACCESS_HISTORY_LIMIT
+        if limit <= 0:
+            return
+        cutoff = access_history_retention_cutoff(root)
+
+        call_events: List[Dict[str, Any]] = []
+        for raw in raw_items:
+            if not isinstance(raw, dict):
+                continue
+            call_type = _call_entry_type(raw)
+            if call_type not in {"dialed", "received", "missed", "forwarded"}:
+                continue
+            timestamp = _call_entry_timestamp(raw)
+            if not timestamp:
+                continue
+
+            timestamp_text = timestamp.isoformat()
+            number = _call_entry_number(raw)
+            name = str(raw.get("Name") or raw.get("RemoteDisplayName") or "").strip()
+            local_identity = str(raw.get("LocalIdentity") or raw.get("LocalID") or "").strip()
+            call_id = _call_entry_id(raw)
+            signature = "|".join((timestamp_text, call_type, local_identity, name, number))
+            unique = call_id or signature
+            event = {
+                "Type": "Call",
+                "CallType": call_type,
+                "CallDirection": call_type,
+                "CallNumber": number,
+                "Name": name,
+                "LocalIdentity": local_identity,
+                "timestamp": timestamp_text,
+                "Time": timestamp_text,
+                "_key": f"{self.entry_id}:call_log:{unique}",
+                "_device": self.device_name,
+                "_device_id": self.entry_id,
+                "_source": "call_log",
+                "_category": "call",
+                "_t": self._event_timestamp_to_epoch(timestamp_text),
+            }
+            call_events.append(event)
+
+        if not call_events:
+            return
+        try:
+            if history.ingest(call_events, limit, min_timestamp=cutoff):
+                schedule_access_history_persist(self.hass, root, limit)
+        except Exception as err:
+            _LOGGER.debug("Failed to publish call history for %s: %s", self.entry_id, _safe_str(err))
 
     async def async_refresh_inbound_call_history(self):
         try:
