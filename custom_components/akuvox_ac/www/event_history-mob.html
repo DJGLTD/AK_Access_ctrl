@@ -741,11 +741,17 @@ function getEventTitle(evt){
     return `${deviceName} - Opened with Home Assistant by ${getHomeAssistantOpenActor(evt)}`;
   }
   if (category === 'call') {
-    const caller = getEventUserLabel(evt);
+    const direction = getCallDirection(evt);
+    const contact = getCallContact(evt);
     if (isCloudEvent(evt, typeLabel)) {
       return `${deviceName} - Opened with Akuvox App`;
     }
-    return `${deviceName} - Call - ${caller}`;
+    if (direction === 'outgoing') return `${deviceName} - Outgoing call${contact ? ` to ${contact}` : ''}`;
+    if (direction === 'incoming') return `${deviceName} - Incoming call${contact ? ` from ${contact}` : ''}`;
+    if (direction === 'missed') return `${deviceName} - Missed call${contact ? ` from ${contact}` : ''}`;
+    if (direction === 'forwarded') return `${deviceName} - Forwarded call${contact ? ` to ${contact}` : ''}`;
+    if (contact && contact.toLowerCase() !== 'call') return `${deviceName} - Intercom call - ${contact}`;
+    return `${deviceName} - Intercom call`;
   }
   if (category === 'access' && typeLabel) {
     const typeLower = typeLabel.toLowerCase();
@@ -760,6 +766,26 @@ function getEventTitle(evt){
     return `Access - ${typeLabel}`;
   }
   return getEventStatusText(evt) || 'Event';
+}
+
+function getCallDirection(evt){
+  const raw = pickEventValue(evt, ['CallDirection','call_direction','CallType','call_type','Direction','direction','Type','type']);
+  const value = raw === null || raw === undefined ? '' : String(raw).trim().toLowerCase();
+  if (/^(dialed|dialled|outgoing|outbound)$/.test(value) || /\b(outgoing|outbound|dialed|dialled)\b/.test(value)) return 'outgoing';
+  if (/^(received|incoming|inbound)$/.test(value) || /\b(received|incoming|inbound)\b/.test(value)) return 'incoming';
+  if (/\bmissed\b/.test(value)) return 'missed';
+  if (/\bforwarded\b/.test(value)) return 'forwarded';
+  return '';
+}
+
+function getCallContact(evt){
+  const name = pickEventValue(evt, ['RemoteDisplayName','RemoteName','CallerName','Name','UserName','User','LinkedUserName','linked_user_name']);
+  const number = pickEventValue(evt, ['RemoteNumber','Number','CallNumber','CallNum','CallNo','number']);
+  const cleanName = name === null || name === undefined ? '' : String(name).trim();
+  const cleanNumber = number === null || number === undefined ? '' : String(number).trim();
+  if (cleanName && cleanName.toLowerCase() !== 'call') return cleanName;
+  if (cleanNumber && cleanNumber.toLowerCase() !== 'call') return cleanNumber;
+  return cleanName;
 }
 
 function getEventUserLabel(evt){
