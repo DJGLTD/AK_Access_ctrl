@@ -116,7 +116,9 @@ def test_guest_page_open_is_logged_without_notifications():
 
     root = {"gate-entry": {"coordinator": Coordinator(), "device_name": "Gate"}}
     settings = SimpleNamespace(data={
-        "guest_actions": {"gate_open": {"entry_id": "gate-entry"}}
+        "guest_actions": {"gate_open": {
+            "action": "gate_open", "mode": "akuvox", "entry_id": "gate-entry", "relay": "1"
+        }}
     })
     hass = SimpleNamespace(data={"akuvox_ac": {"access_history": http_module.AccessHistory()}})
     asyncio.run(http_module._record_guest_page_view(
@@ -126,3 +128,76 @@ def test_guest_page_open_is_logged_without_notifications():
     assert calls[0]["Event"] == "Debs opened guest access page early"
     assert calls[0]["_skip_notifications"] is True
     assert calls[0]["Result"] == "Guest Page Opened"
+
+
+def test_guest_session_shows_early_countdown_then_returns_controls_at_open(monkeypatch):
+    now = datetime(2026, 12, 9, 8, 30, tzinfo=timezone.utc)
+    user_hash, secret = "U" * 43, "S" * 43
+    guest_events = []
+
+    class Coordinator:
+        device_name = "Gate"
+
+        async def async_handle_manual_event(self, event):
+            guest_events.append(dict(event))
+
+    profile = {"name": "Debs", "status": "active", "schedule_name": "Site hours"}
+    users = SimpleNamespace(get=lambda *_args, **_kwargs: profile)
+    settings = SimpleNamespace(data={
+        "guest_users": {"HA001": {
+            "enabled": True,
+            "user_hash": hash_guest_secret(user_hash),
+            "secret_hash": hash_guest_secret(secret),
+            "actions": ["gate_open"],
+        }},
+        "guest_actions": {"gate_open": {
+            "action": "gate_open", "mode": "akuvox", "entry_id": "gate-entry", "relay": "1"
+        }},
+        "guest_ip_lockouts": {},
+    }, async_save=lambda: asyncio.sleep(0))
+    root = {
+        "settings_store": settings,
+        "users_store": users,
+        "schedules_store": SimpleNamespace(all=lambda: {
+            "Site hours": {"days": ["wed"], "start": "09:00", "end": "17:00"}
+        }),
+        "access_history": http_module.AccessHistory(),
+        "gate-entry": {"coordinator": Coordinator(), "device_name": "Gate"},
+    }
+    hass = SimpleNamespace(data={"akuvox_ac": root})
+
+    class Response:
+        def __init__(self, payload, status=200):
+            self.payload, self.status, self.headers = payload, status, {}
+
+        def set_cookie(self, _name, value, **_kwargs):
+            self.cookie_value = value
+
+    class PostRequest:
+        app = {"hass": hass}
+        secure = True
+        remote = "192.0.2.90"
+
+        async def json(self):
+            return {"user_hash": user_hash, "secret": secret}
+
+    monkeypatch.setattr(http_module.dt_util, "now", lambda: now)
+    monkeypatch.setattr(http_module.web, "json_response", lambda payload, status=200, **_kwargs: Response(payload, status))
+    response = asyncio.run(http_module.AkuvoxGuestSession().post(PostRequest()))
+
+    assert response.status == 200
+    assert response.payload["actions"] == []
+    assert response.payload["access_window"] == {
+        "active": False,
+        "next_access_at": "2026-12-09T09:00:00+00:00",
+    }
+    assert guest_events[0]["Event"] == "Debs opened guest access page early"
+    class GetRequest:
+        app = {"hass": hass}
+        secure = True
+        cookies = {"akuvox_guest_session": response.cookie_value}
+
+    monkeypatch.setattr(http_module.dt_util, "now", lambda: datetime(2026, 12, 9, 9, 0, tzinfo=timezone.utc))
+    refreshed = asyncio.run(http_module.AkuvoxGuestSession().get(GetRequest()))
+    assert refreshed.payload["access_window"]["active"] is True
+    assert [item["id"] for item in refreshed.payload["actions"]] == ["gate_open"]

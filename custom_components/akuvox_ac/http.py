@@ -82,6 +82,7 @@ from .guest_access import (
     ALLOWED_GUEST_ACTIONS,
     GUEST_ACTION_LABELS,
     access_schedule_is_active,
+    next_access_schedule_start,
     hikvision_digest_fields,
     hikvision_digest_ha1,
     hikvision_digest_nonce_count,
@@ -4929,7 +4930,7 @@ class AkuvoxUIAction(AkuvoxUIView):
                     not isinstance(guest_user, dict)
                     or not guest_user.get("enabled")
                     or action_id not in normalize_guest_grants(guest_user.get("actions"))
-                    or not _guest_user_is_active(profile)
+                    or not _guest_access_window(profile, root)["active"]
                 ):
                     return err("control is not permitted for this user", code=403)
                 actor_name = str(profile.get("name") or self_service.get("ha_user_name") or actor_id)
@@ -8231,17 +8232,24 @@ def _guest_custom_toggle_states(hass: HomeAssistant, settings: Any, actions: Set
 
 def _guest_action_response(
     actions: Set[str], *, hass: Optional[HomeAssistant] = None, settings: Any = None,
-    user_name: str = "",
+    user_name: str = "", access_window: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
+    window = access_window if isinstance(access_window, dict) else {"active": True, "next_access_at": None}
+    access_active = bool(window.get("active"))
     response = {
         "ok": True,
         "page_title": str(getattr(settings, "data", {}).get("guest_page_title") or "Guest access"),
         "user_name": str(user_name or "Guest"),
         "actions": [],
+        "access_window": {
+            "active": access_active,
+            "next_access_at": window.get("next_access_at"),
+        },
     }
     custom_toggles = getattr(settings, "data", {}).get("guest_custom_toggles", {}) if settings else {}
     custom_toggles = custom_toggles if isinstance(custom_toggles, dict) else {}
-    for action in sorted(actions):
+    available_actions = actions if access_active else set()
+    for action in sorted(available_actions):
         parts = custom_toggle_action_parts(action)
         if parts:
             toggle_id, _direction = parts
@@ -8251,7 +8259,7 @@ def _guest_action_response(
             response["actions"].append({"id": action, "label": label, "toggle_id": toggle_id, "toggle_label": label})
         elif action in GUEST_ACTION_LABELS:
             response["actions"].append({"id": action, "label": GUEST_ACTION_LABELS[action]})
-    if hass is not None and settings is not None:
+    if access_active and hass is not None and settings is not None:
         response["external_lights_state"] = _guest_external_lights_state(hass, settings, actions)
         response["custom_toggle_states"] = _guest_custom_toggle_states(hass, settings, actions)
         if actions.intersection({"gate_open", "gate_close", "gate_hold_open", "pedestrian_open"}):
@@ -8268,6 +8276,88 @@ def _guest_user_is_active(profile: Any) -> bool:
     start = _parse_access_date(profile.get("access_start"))
     end = _parse_access_date(profile.get("access_end"))
     return not (start and start > today) and not (end and end < today)
+
+
+def _guest_access_window(
+    profile: Any, root: Dict[str, Any], now: Optional[dt.datetime] = None,
+) -> Dict[str, Any]:
+    """Return whether a guest may act now and when an inactive window next opens."""
+    current = now or dt_util.now()
+    if not isinstance(profile, dict) or not profile:
+        return {"active": False, "next_access_at": None}
+    if str(profile.get("status") or "active").strip().lower() != "active":
+        return {"active": False, "next_access_at": None}
+    if _normalize_boolish(profile.get("paused")) is True:
+        return {"active": False, "next_access_at": None}
+
+    schedule_store = root.get("schedules_store") if isinstance(root, dict) else None
+    try:
+        schedules = schedule_store.all() if schedule_store else {}
+    except Exception:
+        schedules = {}
+    active = _guest_user_is_active(profile) and access_schedule_is_active(profile, schedules, current)
+    if active:
+        return {"active": True, "next_access_at": None}
+    next_start = next_access_schedule_start(profile, schedules, current)
+    return {
+        "active": False,
+        "next_access_at": next_start.isoformat() if next_start else None,
+    }
+
+
+async def _record_guest_page_view(
+    hass: HomeAssistant,
+    root: Dict[str, Any],
+    settings: Any,
+    actions: Set[str],
+    user_id: str,
+    user_name: str,
+    *,
+    early: bool,
+) -> None:
+    """Record a successful guest-link page visit without generating notifications."""
+    entry_id = ""
+    for action in sorted(actions):
+        config = sanitize_guest_action_config(settings.data["guest_actions"].get(action))
+        if config and config.get("entry_id"):
+            entry_id = str(config["entry_id"])
+            break
+    bucket = root.get(entry_id) if entry_id else None
+    coord = bucket.get("coordinator") if isinstance(bucket, dict) else None
+    now = dt_util.now().replace(microsecond=0)
+    title = f"{user_name} opened guest access page" + (" early" if early else "")
+    device_name = _best_name(coord, bucket) if coord else str((bucket or {}).get("device_name") or "Guest access")
+    event = {
+        "_source": "guest_page",
+        "_skip_notifications": True,
+        "_category": "access",
+        "_device": device_name,
+        "_device_id": entry_id,
+        "_key": f"guest-page:{entry_id}:{user_id}:{time.time_ns()}",
+        "entry_id": entry_id,
+        "timestamp": now.isoformat(),
+        "DateTime": now.isoformat(),
+        "Date": now.date().isoformat(),
+        "Time": now.strftime("%H:%M:%S"),
+        "Device": device_name,
+        "Event": title,
+        "Description": title,
+        "Type": "Guest page opened",
+        "AccessMethod": "Guest link",
+        "Result": "Guest Page Opened",
+        "Status": "Guest Page Opened",
+        "UserID": user_id,
+        "User": user_name,
+        "UserName": user_name,
+        "Name": user_name,
+        "TriggeredBy": user_name,
+    }
+    _ingest_history_event(hass, event)
+    if coord:
+        try:
+            await coord.async_handle_manual_event(dict(event))
+        except Exception as err:
+            _LOGGER.debug("Could not publish guest page visit for %s (%s)", user_id, type(err).__name__)
 
 
 async def _record_guest_action(
@@ -8415,7 +8505,7 @@ def _dashboard_guest_controls(
         user_id = str(self_service.get("user_id") or "")
         guest_user = settings.data["guest_users"].get(user_id, {})
         profile = root.get("users_store").get(user_id, {}) if root.get("users_store") else {}
-        if not isinstance(guest_user, dict) or not guest_user.get("enabled") or not _guest_user_is_active(profile):
+        if not isinstance(guest_user, dict) or not guest_user.get("enabled") or not _guest_access_window(profile, root)["active"]:
             return []
         allowed = normalize_guest_grants(guest_user.get("actions"))
     else:
@@ -8802,10 +8892,19 @@ class AkuvoxGuestSession(HomeAssistantView):
         user_id = str(session.get("user_id") or "")
         profile = root.get("users_store").get(user_id, {}) if root.get("users_store") else {}
         profile = profile if isinstance(profile, dict) else {}
+        access_window = _guest_access_window(profile, root)
+        if not access_window["active"] and not access_window["next_access_at"]:
+            return web.json_response({"ok": False, "error": "user access is not currently available"}, status=403)
         response = web.json_response(_guest_action_response(
             grants, hass=hass, settings=settings,
             user_name=str(profile.get("name") or user_id),
+            access_window=access_window,
         ))
+        if str(getattr(request, "query", {}).get("page_view") or "") == "1":
+            await _record_guest_page_view(
+                hass, root, settings, grants, user_id,
+                str(profile.get("name") or user_id), early=not access_window["active"],
+            )
         response.headers["Cache-Control"] = "no-store"
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
@@ -8876,6 +8975,11 @@ class AkuvoxGuestSession(HomeAssistantView):
         grants = {item for item in grants if item in configured and sanitize_guest_action_config(configured.get(item))}
         if not grants:
             return web.json_response({"ok": False, "error": "no controls are enabled for this link"}, status=403)
+        profile = root.get("users_store").get(user_id, {}) if root.get("users_store") else {}
+        profile = profile if isinstance(profile, dict) else {}
+        access_window = _guest_access_window(profile, root)
+        if not access_window["active"] and not access_window["next_access_at"]:
+            return web.json_response({"ok": False, "error": "user access is not currently available"}, status=403)
         raw_session = new_guest_secret()
         session_hash = hash_guest_secret(raw_session)
         sessions = _guest_session_store(root)
@@ -8892,11 +8996,14 @@ class AkuvoxGuestSession(HomeAssistantView):
             "last_actions": [],
         }
         root["guest_sessions"] = sessions
-        profile = root.get("users_store").get(user_id, {}) if root.get("users_store") else {}
-        profile = profile if isinstance(profile, dict) else {}
+        user_name = str(profile.get("name") or user_id)
+        await _record_guest_page_view(
+            hass, root, settings, grants, user_id, user_name, early=not access_window["active"]
+        )
         response = web.json_response(_guest_action_response(
             grants, hass=hass, settings=settings,
-            user_name=str(profile.get("name") or user_id),
+            user_name=user_name,
+            access_window=access_window,
         ))
         response.set_cookie(
             "akuvox_guest_session",
@@ -8949,8 +9056,8 @@ class AkuvoxGuestAction(HomeAssistantView):
             return web.json_response({"ok": False, "error": "action is not permitted"}, status=403)
         user_id = str(session.get("user_id") or "")
         profile = root.get("users_store").get(user_id, {}) if root.get("users_store") else {}
-        if not _guest_user_is_active(profile):
-            return web.json_response({"ok": False, "error": "user access is disabled"}, status=403)
+        if not _guest_access_window(profile, root)["active"]:
+            return web.json_response({"ok": False, "error": "user access is not currently active"}, status=403)
         user_name = str(profile.get("name") or user_id)
         try:
             await _execute_configured_guest_action(

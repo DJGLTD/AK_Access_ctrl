@@ -5,6 +5,7 @@
   const accessDenied = document.getElementById('accessDenied');
   const pageTitle = document.getElementById('guestPageTitle');
   const greeting = document.getElementById('guestGreeting');
+  const accessWindowStatus = document.getElementById('accessWindowStatus');
   const sessionUrl = '/api/akuvox_ac/guest/session';
   const actionUrl = '/api/akuvox_ac/guest/action';
   const actionButtonLabels = {
@@ -22,6 +23,9 @@
   let lightsButton = null;
   let busy = false;
   let messageTimer = null;
+  let accessWindowTimer = null;
+  let nextAccessAt = '';
+  let renderedActionIds = '';
 
   function setMessage(text, error = false) {
     window.clearTimeout(messageTimer);
@@ -33,9 +37,61 @@
 
   function showAccessDenied() {
     window.clearTimeout(messageTimer);
+    if (accessWindowTimer) window.clearInterval(accessWindowTimer);
+    accessWindowTimer = null;
     message.hidden = true;
+    accessWindowStatus.hidden = true;
     controls.replaceChildren();
+    controls.hidden = true;
     accessDenied.hidden = false;
+  }
+
+  function updateAccessCountdown() {
+    const next = Date.parse(nextAccessAt);
+    if (!Number.isFinite(next)) {
+      accessWindowStatus.textContent = 'Access is not currently available.';
+      return;
+    }
+    const remaining = next - Date.now();
+    if (remaining <= 0) {
+      accessWindowStatus.textContent = 'Access should be available now. Checking permissions…';
+      return;
+    }
+    const totalMinutes = Math.ceil(remaining / 60000);
+    const hours = Math.floor(totalMinutes / 60);
+    const minutes = totalMinutes % 60;
+    const countdown = hours ? `${hours}h ${String(minutes).padStart(2, '0')}m` : `${minutes} minute${minutes === 1 ? '' : 's'}`;
+    const localTime = new Date(next).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
+    accessWindowStatus.textContent = `Access is not active yet. Access starts in ${countdown} (${localTime}).`;
+  }
+
+  function applySessionResult(result) {
+    const accessWindow = result?.access_window;
+    if (accessWindow?.active === false) {
+      accessDenied.hidden = true;
+      controls.replaceChildren();
+      controls.hidden = true;
+      gateButton = null;
+      lightsButton = null;
+      renderedActionIds = '';
+      nextAccessAt = String(accessWindow.next_access_at || '');
+      accessWindowStatus.hidden = false;
+      updateAccessCountdown();
+      if (!accessWindowTimer) accessWindowTimer = window.setInterval(updateAccessCountdown, 1000);
+      return;
+    }
+    if (accessWindowTimer) window.clearInterval(accessWindowTimer);
+    accessWindowTimer = null;
+    accessWindowStatus.hidden = true;
+    controls.hidden = false;
+    accessDenied.hidden = true;
+    applyStates(result);
+    const actions = Array.isArray(result?.actions) ? result.actions : [];
+    const actionIds = JSON.stringify(actions.map(item => item?.id || '').sort());
+    if (actionIds !== renderedActionIds) {
+      renderedActionIds = actionIds;
+      render(actions, result.external_lights_state, result.gate_state, result.custom_toggle_states);
+    }
   }
 
   function actionConfirmation(actionId, customLabel = '') {
@@ -131,7 +187,7 @@
       const response = await fetch(sessionUrl, {credentials:'same-origin', cache:'no-store'});
       const result = await response.json();
       if (response.status === 401 || response.status === 403) { showAccessDenied(); return; }
-      if (response.ok && result.ok) applyStates(result);
+      if (response.ok && result.ok) applySessionResult(result);
     } catch (_) {}
   }
 
@@ -204,6 +260,7 @@
 
   function render(actions, initialLightsState = null, initialGateState = null, initialCustomToggleStates = {}) {
     controls.replaceChildren();
+    controls.hidden = false;
     gateState = ['open', 'closed'].includes(initialGateState) ? initialGateState : null;
     lightsState = ['on', 'off'].includes(initialLightsState) ? initialLightsState : null;
     gateButton = null;
@@ -253,7 +310,7 @@
           body:JSON.stringify(userHash ? {user_hash:userHash, secret} : {secret})
         });
       } else {
-        response = await fetch(sessionUrl, {credentials:'same-origin', cache:'no-store'});
+        response = await fetch(`${sessionUrl}?page_view=1`, {credentials:'same-origin', cache:'no-store'});
       }
       const result = await response.json();
       if (!response.ok || !result.ok) {
@@ -274,7 +331,7 @@
       document.title = heading;
       updateGreeting(result.user_name);
       window.setInterval(() => updateGreeting(result.user_name), 60000);
-      render(result.actions, result.external_lights_state, result.gate_state, result.custom_toggle_states);
+      applySessionResult(result);
       window.setInterval(refreshStates, 3000);
     } catch (error) {
       if (error.message === 'guest session expired' || error.message === 'invalid guest link' || error.message === 'guest link revoked') {

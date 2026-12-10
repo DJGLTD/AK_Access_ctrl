@@ -9,7 +9,7 @@ import json
 import re
 import secrets
 import xml.etree.ElementTree as ET
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any, Dict, Iterable, Optional, Set
 
 ALLOWED_GUEST_ACTIONS = frozenset(
@@ -363,6 +363,52 @@ def access_schedule_is_active(profile: Any, schedules: Any, now: datetime) -> bo
     return (current_day in days and current_minute >= start_minute) or (
         previous_day_key in days and current_minute <= end_minute
     )
+
+
+def next_access_schedule_start(profile: Any, schedules: Any, now: datetime) -> Optional[datetime]:
+    """Return the next start of an access window, including delayed user starts."""
+    if not isinstance(profile, dict):
+        return None
+    schedule_id = str(profile.get("schedule_id") or "").strip()
+    name = str(profile.get("schedule_name") or "24/7 Access").strip()
+    lowered = name.lower()
+    if schedule_id == "1002" or lowered == "no access":
+        return None
+
+    profile_start = _parse_schedule_date(profile.get("access_start"))
+    profile_end = _parse_schedule_date(profile.get("access_end"))
+    if profile_end and profile_end < now.date():
+        return None
+
+    if lowered in {"24/7 access", "24/7", "24x7", "always"}:
+        if profile_start and profile_start > now.date():
+            return datetime.combine(profile_start, datetime.min.time(), tzinfo=now.tzinfo)
+        return None
+
+    spec = schedules.get(name) if isinstance(schedules, dict) else None
+    if not isinstance(spec, dict):
+        return None
+    schedule_start = _parse_schedule_date(spec.get("date_start"))
+    schedule_end = _parse_schedule_date(spec.get("date_end"))
+    earliest = max(filter(None, (now.date(), profile_start, schedule_start)))
+    latest = min(filter(None, (profile_end, schedule_end)), default=None)
+    if latest and earliest > latest:
+        return None
+    days = {str(day).strip().lower()[:3] for day in (spec.get("days") or [])}
+    start_minute = _parse_schedule_minute(spec.get("start"))
+    if not days or start_minute is None:
+        return None
+
+    for offset in range(8):
+        candidate_date = earliest + timedelta(days=offset)
+        if latest and candidate_date > latest:
+            return None
+        if candidate_date.strftime("%a").lower() not in days:
+            continue
+        candidate = datetime.combine(candidate_date, datetime.min.time(), tzinfo=now.tzinfo) + timedelta(minutes=start_minute)
+        if candidate >= now:
+            return candidate
+    return None
 
 
 def _parse_schedule_date(value: Any) -> Optional[date]:
