@@ -3027,6 +3027,7 @@ async function loadData(){
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
+  document.getElementById('openGuestSettings')?.addEventListener('click', (e) => { e.preventDefault(); openInApp('guest-settings'); });
   document.getElementById('guestCreateLinkBtn')?.addEventListener('click', () => runGuestAdmin('create_link'));
   document.getElementById('guestRevokeLinkBtn')?.addEventListener('click', () => runGuestAdmin('revoke_link'));
   document.getElementById('guestSaveActionBtn')?.addEventListener('click', saveGuestActionConfig);
@@ -3354,63 +3355,11 @@ document.addEventListener('DOMContentLoaded', async () => {
   <section class="settings-section" id="accessSettings">
     <header class="settings-section-heading"><h3>Access & devices</h3><p>Configure third-party access, cameras, device groups and user schedules.</p></header>
     <div class="settings-grid">
-      <div class="card settings-half" id="guestAccessCard">
-        <div class="card-header">Guest links by user</div>
-        <div class="card-body">
-          <p class="muted">Choose a user and grant only the actions they need. Guest links use your configured external HTTPS address, such as Home Assistant Cloud (Nabu Casa); they cannot use this internal HTTP address. This browser remembers each user’s link until it is revoked or rotated.</p>
-          <label class="form-label" for="guestUserSelect">User</label>
-          <select class="form-select" id="guestUserSelect"></select>
-          <div class="d-flex flex-wrap gap-3 mt-3" id="guestActionGrants"></div>
-          <div class="d-flex flex-wrap gap-2 mt-3">
-            <button class="btn btn-success" id="guestCreateLinkBtn" type="button">Create or rotate link</button>
-            <button class="btn btn-outline-danger" id="guestRevokeLinkBtn" type="button">Revoke link</button>
-          </div>
-          <input class="form-control mt-3" id="guestLinkOutput" readonly aria-label="New guest link">
-          <div id="guestLinkStatus" class="small mt-2 muted" role="status"></div>
-          <hr>
-          <h3 class="h6">Public guest page</h3>
-          <label class="form-label" for="guestPageTitleInput">Page title</label>
-          <input class="form-control" id="guestPageTitleInput" maxlength="100" placeholder="Guest access" autocomplete="off">
-          <button class="btn btn-outline-info mt-2" id="guestSavePublicSettingsBtn" type="button">Save page title</button>
-          <div id="guestPublicSettingsStatus" class="small mt-2 muted" role="status"></div>
-          <div class="d-flex flex-wrap align-items-center gap-2 mt-3">
-            <span id="guestLockoutStatus" class="small muted" role="status"></span>
-            <button class="btn btn-outline-warning btn-sm" id="guestResetLockoutsBtn" type="button">Reset IP lockouts</button>
-          </div>
-        </div>
-      </div>
-      <div class="card settings-half" id="guestActionConfigCard">
-        <div class="card-header">Global guest action setup</div>
-        <div class="card-body">
-          <p class="muted">Configure each action once for everyone. Then grant that action to individual users in Guest links by user.</p>
-          <div class="row g-2">
-            <div class="col-12 col-md-4"><label class="form-label" for="guestConfigAction">Action</label><select class="form-select" id="guestConfigAction"></select></div>
-            <div class="col-12 col-md-4"><label class="form-label" for="guestConfigMode">Control type</label><select class="form-select" id="guestConfigMode"><option value="service">Home Assistant service</option><option value="akuvox">Akuvox relay</option></select></div>
-            <div class="col-12 col-md-4"><label class="form-label" for="guestConfigEntry">Akuvox device</label><select class="form-select" id="guestConfigEntry"></select></div>
-            <div class="col-12 col-md-5"><label class="form-label" for="guestConfigService">Service</label><select class="form-select" id="guestConfigService"><option>switch.turn_on</option><option>switch.turn_off</option><option>light.turn_on</option><option>light.turn_off</option><option>cover.open_cover</option><option>cover.close_cover</option><option>automation.trigger</option><option>script.turn_on</option></select></div>
-            <div class="col-12 col-md-5"><label class="form-label" for="guestConfigEntity">Entity</label><input class="form-control" id="guestConfigEntity" placeholder="e.g. switch.gate_hold"></div>
-            <div class="col-12 col-md-2"><label class="form-label" for="guestConfigRelay">Relay</label><select class="form-select" id="guestConfigRelay"><option value="1">Relay 1</option><option value="2">Relay 2</option></select></div>
-          </div>
-          <button class="btn btn-outline-info mt-2" id="guestSaveActionBtn" type="button">Save action configuration</button>
-          <div id="guestConfigStatus" class="small mt-2 muted" role="status"></div>
-          <hr>
-          <h3 class="h6">Custom ON/OFF buttons</h3>
-          <p class="muted small">Create one state-aware button for any Home Assistant light or switch. When you grant it to a user, they can turn it both on and off.</p>
-          <div class="row g-2 align-items-end">
-            <div class="col-12 col-md-4"><label class="form-label" for="guestCustomToggleLabel">Button name</label><input class="form-control" id="guestCustomToggleLabel" maxlength="48" placeholder="Garden lights"></div>
-            <div class="col-12 col-md-4"><label class="form-label" for="guestCustomToggleEntity">Home Assistant light or switch</label><input class="form-control" id="guestCustomToggleEntity" placeholder="switch.garden_lights"></div>
-            <div class="col-12 col-md-3"><label class="form-label" for="guestCustomToggleEntry">Akuvox device for event log</label><select class="form-select" id="guestCustomToggleEntry"></select></div>
-            <div class="col-12 col-md-1"><button class="btn btn-outline-info w-100" id="guestCustomToggleSaveBtn" type="button">Save</button></div>
-          </div>
-          <div id="guestCustomToggleStatus" class="small mt-2 muted" role="status"></div>
-          <div id="guestCustomToggleList" class="mt-2"></div>
-          <hr>
-          <h3 class="h6">Gate open sensor</h3>
-          <p class="muted small">On means the gate is open; off means closed. The guest page uses this state for its open/close button.</p>
-          <label class="form-label" for="guestGateStateEntity">Home Assistant entity</label>
-          <input class="form-control" id="guestGateStateEntity" placeholder="switch.close_gate" autocomplete="off">
-          <button class="btn btn-outline-info mt-2" id="guestSaveGateSensorBtn" type="button">Save gate sensor</button>
-          <div id="guestGateStateStatus" class="small mt-2 muted" role="status"></div>
+      <div class="card settings-overview">
+        <div class="card-header">Guest access</div>
+        <div class="card-body d-flex flex-wrap align-items-center gap-3">
+          <p class="muted mb-0 flex-grow-1">Guest links, permissions, shared buttons and access protection are managed together.</p>
+          <a class="btn btn-primary" href="/akuvox-ac/guest-settings" id="openGuestSettings"><i class="bi bi-person-lock me-1"></i>Open Guest Settings</a>
         </div>
       </div>
       <div class="card settings-overview">

@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Guest Settings · Akuvox Access Control</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-T3c6CoIi6uLrA9TneNEoa7RxnatzjcDSCmG1MXxSR1GAsXEV/Dwwykc2MPK8M2HN" crossorigin="anonymous">
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.1/font/bootstrap-icons.css" rel="stylesheet">
+  <style>
+    :root{--page:#07101d;--panel:#0d1d30;--panel2:#0a1728;--line:#233b57;--text:#e7eef8;--muted:#a5b5ca;--blue:#1686ff}
+    body{margin:0;background:var(--page);color:var(--text);font-family:system-ui,"Segoe UI",sans-serif}
+    .page{max-width:1440px;margin:auto;padding:1.25rem}
+    .page-head{display:flex;align-items:center;gap:.8rem;flex-wrap:wrap;margin-bottom:1.2rem}
+    h1{font-size:1.55rem;font-weight:750;margin:0;letter-spacing:-.02em}.lede{color:var(--muted);margin:.25rem 0 0}
+    .panel{background:var(--panel);border:1px solid var(--line);border-radius:1rem;overflow:hidden;margin-bottom:1rem;min-width:0}
+    .panel-head{padding:1rem 1.15rem;border-bottom:1px solid var(--line);font-weight:700;display:flex;align-items:center;gap:.6rem}
+    .panel-body{padding:1.15rem}.muted{color:var(--muted)}
+    .form-control,.form-select{background-color:var(--panel2);border-color:#36516e;color:var(--text);color-scheme:dark;min-height:42px}
+    .form-control:focus,.form-select:focus{background-color:#10243a;color:#fff;border-color:var(--blue);box-shadow:0 0 0 .18rem #1686ff30}
+    .form-select option{background:var(--panel2);color:var(--text)}
+    .form-check-input{background-color:var(--panel2);border-color:#68809a}.form-check-input:checked{background-color:var(--blue);border-color:var(--blue)}
+    .grant-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.55rem 1rem}
+    .grant-grid .form-check{background:var(--panel2);border:1px solid var(--line);border-radius:.7rem;padding:.75rem .8rem .75rem 2.25rem;min-width:0}
+    .form-check .form-check-input{margin-left:-1.45rem}.user-tools{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:.6rem;align-items:end}
+    .status{min-height:1.4rem;margin-top:.45rem;font-size:.9rem}.status.ok{color:#55d79b}.status.error{color:#ff8f9c}
+    .action-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.8rem}
+    .action-card{padding:1rem;border:1px solid var(--line);border-radius:.8rem;background:#0b192a;min-width:0}
+    .action-card h3{font-size:1rem;font-weight:700;margin:0 0 .7rem}
+    .action-card .row{--bs-gutter-x:.65rem;--bs-gutter-y:.65rem}
+    .link-output{font-family:ui-monospace,Consolas,monospace;font-size:.88rem}
+    .section-title{font-size:1.06rem;font-weight:720;margin:0 0 .25rem}
+    @media(max-width:760px){.page{padding:.85rem}.grant-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.action-grid{grid-template-columns:1fr}.user-tools{grid-template-columns:1fr 1fr}.user-tools .user-picker{grid-column:1/-1}.page-head h1{font-size:1.35rem}}
+    @media(max-width:420px){.grant-grid{grid-template-columns:1fr}.user-tools{grid-template-columns:1fr}.user-tools .user-picker{grid-column:auto}.user-tools button{width:100%}.panel-body{padding:.9rem}}
+  </style>
+</head>
+<body>
+  <main class="page">
+    <header class="page-head">
+      <a class="btn btn-outline-light" id="backLink" href="/akuvox-ac/index"><i class="bi bi-arrow-left"></i><span class="d-none d-sm-inline ms-1">Dashboard</span></a>
+      <div><h1><i class="bi bi-person-lock me-1"></i>Guest Settings</h1><p class="lede">Manage guest links, button actions, and access protection in one place.</p></div>
+    </header>
+    <div id="loadError" class="alert alert-danger" hidden role="alert"></div>
+
+    <section class="panel" aria-labelledby="usersHeading">
+      <div class="panel-head" id="usersHeading"><i class="bi bi-people"></i> Guest links and access by user</div>
+      <div class="panel-body">
+        <p class="muted">Choose a user, grant only the actions they need, then create or rotate their private link. Active links are available to admins here; treat each URL as a credential and share it only with its intended user.</p>
+        <div class="user-tools mb-3">
+          <div class="user-picker"><label class="form-label" for="guestUser">User</label><select id="guestUser" class="form-select"></select></div>
+          <button id="saveGrants" class="btn btn-outline-info" type="button">Save permissions</button>
+          <button id="createLink" class="btn btn-success" type="button">Create or rotate link</button>
+        </div>
+        <div id="grants" class="grant-grid"></div>
+        <div class="d-flex flex-wrap gap-2 align-items-center mt-3">
+          <button id="revokeLink" class="btn btn-outline-danger" type="button">Revoke link</button>
+          <span class="muted small">Revoking disables the current URL immediately.</span>
+        </div>
+        <label class="form-label mt-3" for="linkOutput">Active guest URL (available to admins)</label>
+        <div class="input-group"><input id="linkOutput" class="form-control link-output" readonly autocomplete="off"><button id="copyLink" class="btn btn-outline-light" type="button" aria-label="Copy guest URL"><i class="bi bi-clipboard"></i></button></div>
+        <div id="linkStatus" class="status" role="status" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="actionsHeading">
+      <div class="panel-head" id="actionsHeading"><i class="bi bi-toggles"></i> Shared button setup</div>
+      <div class="panel-body">
+        <p class="muted">Configure each guest action once. Per-user permissions above decide who can use each configured action. Map state entities so buttons can show the current state.</p>
+        <div id="actionCards" class="action-grid"></div>
+        <div class="action-card mt-3">
+          <h3>Custom on/off buttons</h3>
+          <p class="muted small">Add a state-aware Home Assistant light or switch. A grant gives the user access to both on and off.</p>
+          <div class="row g-2 align-items-end">
+            <div class="col-12 col-md-4"><label class="form-label" for="toggleLabel">Button name</label><input class="form-control" id="toggleLabel" maxlength="48" placeholder="Garden lights"></div>
+            <div class="col-12 col-md-4"><label class="form-label" for="toggleEntity">Light or switch entity</label><input class="form-control" id="toggleEntity" placeholder="switch.garden_lights"></div>
+            <div class="col-12 col-md-4"><label class="form-label" for="toggleEntry">Akuvox device for event log</label><select class="form-select" id="toggleEntry"></select></div>
+            <div class="col-12"><button id="saveToggle" class="btn btn-outline-info" type="button">Save custom button</button><span id="toggleStatus" class="status ms-2" role="status"></span></div>
+          </div>
+          <div id="toggleList" class="mt-3"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="appearanceHeading">
+      <div class="panel-head" id="appearanceHeading"><i class="bi bi-shield-check"></i> Guest page and protection</div>
+      <div class="panel-body">
+        <div class="row g-3 align-items-end">
+          <div class="col-12 col-lg-8"><label class="form-label" for="pageTitle">Public page title (H1)</label><input id="pageTitle" class="form-control" maxlength="100" placeholder="Guest access" autocomplete="off"><div class="form-text muted">Shown above the personalized greeting on the public guest page.</div></div>
+          <div class="col-12 col-lg-4"><button id="saveTitle" class="btn btn-outline-info" type="button">Save page title</button><div id="titleStatus" class="status" role="status"></div></div>
+          <div class="col-12 col-lg-8"><label class="form-label" for="gateEntity">Gate state sensor (optional)</label><input id="gateEntity" class="form-control" placeholder="switch.close_gate" autocomplete="off"><div class="form-text muted">On means open and off means closed. The guest gate button follows this state.</div></div>
+          <div class="col-12 col-lg-4"><button id="saveGate" class="btn btn-outline-info" type="button">Save gate sensor</button><div id="gateStatus" class="status" role="status"></div></div>
+          <div class="col-12 d-flex flex-wrap align-items-center gap-2 mt-2"><span id="lockoutStatus" class="muted" role="status"></span><button id="resetLockouts" class="btn btn-outline-warning btn-sm" type="button">Reset IP lockouts</button></div>
+        </div>
+      </div>
+    </section>
+  </main>
+<script>
+const ACTIONS={gate_open:'Open gate',gate_hold_open:'Hold gate open',pedestrian_open:'Pedestrian open',gate_close:'Close gate',external_lights_on:'External lights on',external_lights_off:'External lights off'};
+const API_SETTINGS='/api/akuvox_ac/ui/settings', API_GUEST='/api/akuvox_ac/guest-admin', LINK_KEY='akuvox_guest_links_by_user';
+let data={}, devices=[];
+const $=id=>document.getElementById(id), esc=value=>String(value??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+function signedPath(key,fallback){return window.AK_AC_SIGNED_PATHS?.[key]||fallback}
+async function authFetch(url,options={}){const signed=window.AK_AC_SIGN_URL?await window.AK_AC_SIGN_URL(url,43200):url;if(!signed||!/[?&]authSig=/.test(signed))throw Error('Please reopen Guest Settings from the authenticated dashboard.');return fetch(signed,{...options,credentials:'same-origin'})}
+async function getSettings(){const r=await authFetch(signedPath('settings',API_SETTINGS));if(!r.ok)throw Error(r.status===403?'Administrator access required.':`Unable to load settings (${r.status}).`);return r.json()}
+async function post(body){const r=await authFetch(API_GUEST,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const result=await r.json().catch(()=>({}));if(!r.ok||!result.ok)throw Error(result.error||`Request failed (${r.status}).`);return result}
+function savedLinks(){try{return JSON.parse(localStorage.getItem(LINK_KEY)||'{}')}catch(_){return {}}}
+function setStatus(id,message,ok=true){const el=$(id);el.textContent=message;el.className=`status ${message?(ok?'ok':'error'):''}`}
+function selectedGrants(){const grants=new Set([...document.querySelectorAll('.grant:checked')].map(el=>el.value));if(grants.has('external_lights_on')||grants.has('external_lights_off')){grants.add('external_lights_on');grants.add('external_lights_off')}for(const t of data.guest_configuration?.custom_toggles||[]){const on=`custom_${t.id}_on`,off=`custom_${t.id}_off`;if(grants.has(on)||grants.has(off)){grants.add(on);grants.add(off)}}return [...grants]}
+function renderUsers(){const select=$('guestUser'), selected=select.value;const users=Array.isArray(data.registry_users)?data.registry_users:[];select.innerHTML=users.map(u=>`<option value="${esc(u.id)}">${esc(u.name||u.id)}</option>`).join('');if(users.some(u=>String(u.id)===selected))select.value=selected;renderUser()}
+function renderUser(){const id=$('guestUser').value,profile=data.guest_configuration?.users?.[id]||{},saved=profile.actions||[],options=[...Object.entries(ACTIONS),...(data.guest_configuration?.custom_toggles||[]).map(t=>[`custom_${t.id}_on`,t.label])];$('grants').innerHTML=options.map(([key,label])=>{const checked=key==='external_lights_on'?(saved.includes(key)||saved.includes('external_lights_off')):saved.includes(key);return `<label class="form-check"><input class="form-check-input grant" type="checkbox" value="${esc(key)}" ${checked?'checked':''}><span class="form-check-label">${esc(label)}</span></label>`}).join('');$('grants').onchange=e=>{const input=e.target.closest('.grant');if(!input)return;if(['external_lights_on','external_lights_off'].includes(input.value)){const peer=$(`grant-${input.value==='external_lights_on'?'external_lights_off':'external_lights_on'}`);if(peer)peer.checked=input.checked}else if(input.value.endsWith('_on')&&input.value.startsWith('custom_')){const peer=$(`grant-${input.value.slice(0,-3)}_off`);if(peer)peer.checked=input.checked}};document.querySelectorAll('.grant').forEach(el=>el.id=`grant-${el.value}`);$('linkOutput').value=profile.has_link?(savedLinks()[id]||''):'';setStatus('linkStatus','');void refreshSelectedLink()}
+async function refreshSelectedLink(){const id=$('guestUser').value,profile=data.guest_configuration?.users?.[id]||{};if(!id||!profile.enabled||!profile.has_link)return;try{const result=await post({operation:'get_link',user_id:id});if($('guestUser').value!==id)return;if(result.available&&result.url){$('linkOutput').value=result.url;const links=savedLinks();links[id]=result.url;localStorage.setItem(LINK_KEY,JSON.stringify(links));setStatus('linkStatus','Active link retrieved for this user. Admins can access it here; share it securely.')}else if(result.rotation_required){$('linkOutput').value='';setStatus('linkStatus','This older link cannot be retrieved. Create or rotate a link; the previous link will stop working.',false)}}catch(e){if($('guestUser').value===id)setStatus('linkStatus',e.message,false)}}
+function renderActions(){const cfgs=data.guest_configuration?.actions||{};const deviceOptions=devices.map(d=>`<option value="${esc(d.entry_id||d.id||'')}">${esc(d.name||d.device_name||d.entry_id||d.id||'Device')}</option>`).join('');$('actionCards').innerHTML=Object.entries(ACTIONS).map(([key,label])=>{const c=cfgs[key]||{};return `<article class="action-card" data-action="${key}"><h3>${esc(label)}</h3><div class="row"><div class="col-12 col-sm-4"><label class="form-label">Control type</label><select class="form-select mode"><option value="service" ${c.mode!=='akuvox'?'selected':''}>Home Assistant service</option><option value="akuvox" ${c.mode==='akuvox'?'selected':''}>Akuvox relay</option></select></div><div class="col-12 col-sm-4"><label class="form-label">Akuvox device</label><select class="form-select entry"><option value="">Choose device</option>${deviceOptions}</select></div><div class="col-12 col-sm-4 service-field"><label class="form-label">Service</label><select class="form-select service">${['switch.turn_on','switch.turn_off','light.turn_on','light.turn_off','cover.open_cover','cover.close_cover','automation.trigger','script.turn_on'].map(x=>`<option ${c.service===x?'selected':''}>${x}</option>`).join('')}</select></div><div class="col-12 col-sm-6 service-field"><label class="form-label">Entity</label><input class="form-control entity" value="${esc(c.entity_id||'')}" placeholder="e.g. switch.outside_lights"></div><div class="col-12 col-sm-2 relay-field"><label class="form-label">Relay</label><select class="form-select relay"><option value="1" ${String(c.relay||1)==='1'?'selected':''}>Relay 1</option><option value="2" ${String(c.relay||1)==='2'?'selected':''}>Relay 2</option></select></div><div class="col-12 col-sm-6"><label class="form-label">Button state entity (optional)</label><input class="form-control state-entity" value="${esc(c.state_entity||'')}" placeholder="e.g. switch.hold_gate_open"></div><div class="col-12 col-sm-6"><label class="form-label">Active when state is</label><input class="form-control active-state" value="${esc(c.active_state||'on')}" placeholder="on"></div><div class="col-12"><button class="btn btn-outline-info save-action" type="button">Save ${esc(label.toLowerCase())}</button><span class="status ms-2" role="status"></span></div></div></article>`}).join('');
+ document.querySelectorAll('.action-card').forEach(card=>{const c=cfgs[card.dataset.action]||{};card.querySelector('.entry').value=c.entry_id||'';const update=()=>{const relay=card.querySelector('.mode').value==='akuvox';card.querySelectorAll('.service-field').forEach(x=>x.hidden=relay);card.querySelectorAll('.relay-field').forEach(x=>x.hidden=!relay)};card.querySelector('.mode').addEventListener('change',update);update();card.querySelector('.save-action').addEventListener('click',async()=>{const mode=card.querySelector('.mode').value,config={action:card.dataset.action,mode,entry_id:card.querySelector('.entry').value,state_entity:card.querySelector('.state-entity').value.trim(),active_state:card.querySelector('.active-state').value.trim()||'on'};if(mode==='akuvox')config.relay=card.querySelector('.relay').value;else{config.service=card.querySelector('.service').value;config.entity_id=card.querySelector('.entity').value.trim()}const status=card.querySelector('.status');try{await post({operation:'set_action_config',config});data.guest_configuration.actions||={};data.guest_configuration.actions[card.dataset.action]=config;status.textContent='Saved';status.className='status ms-2 ok'}catch(e){status.textContent=e.message;status.className='status ms-2 error'}})}
+}
+function renderCustomToggles(){const toggles=data.guest_configuration?.custom_toggles||[], options=devices.map(d=>`<option value="${esc(d.entry_id||d.id||'')}">${esc(d.name||d.device_name||d.entry_id||d.id||'Device')}</option>`).join('');$('toggleEntry').innerHTML=options;$('toggleList').innerHTML=toggles.map(t=>`<div class="d-flex flex-wrap align-items-center gap-2 border rounded p-2 mb-2"><span class="me-auto"><strong>${esc(t.label)}</strong> · ${esc(t.entity_id)}</span><button class="btn btn-sm btn-outline-danger" type="button" data-remove-toggle="${esc(t.id)}">Remove</button></div>`).join('')||'<p class="muted small mb-0">No custom buttons configured.</p>';document.querySelectorAll('[data-remove-toggle]').forEach(b=>b.addEventListener('click',()=>removeToggle(b.dataset.removeToggle)))}
+function normalizeToggleId(label){return String(label||'').trim().toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_+|_+$/g,'').slice(0,32)}
+async function saveToggle(){const label=$('toggleLabel').value.trim(),toggle_id=normalizeToggleId(label);try{const result=await post({operation:'set_custom_toggle',toggle_id,label,entity_id:$('toggleEntity').value.trim(),entry_id:$('toggleEntry').value});const toggles=data.guest_configuration.custom_toggles||[];data.guest_configuration.custom_toggles=toggles.filter(t=>t.id!==result.toggle.id).concat(result.toggle).sort((a,b)=>a.label.localeCompare(b.label));$('toggleLabel').value='';$('toggleEntity').value='';setStatus('toggleStatus','Custom button saved. Grant it to users above.');renderCustomToggles();renderUser()}catch(e){setStatus('toggleStatus',e.message,false)}}
+async function removeToggle(id){if(!confirm('Remove this custom button from all guest links?'))return;try{await post({operation:'remove_custom_toggle',toggle_id:id});data.guest_configuration.custom_toggles=(data.guest_configuration.custom_toggles||[]).filter(t=>t.id!==id);Object.values(data.guest_configuration.users||{}).forEach(u=>u.actions=(u.actions||[]).filter(a=>!a.startsWith(`custom_${id}_`)));renderCustomToggles();renderUser();setStatus('toggleStatus','Custom button removed.')}catch(e){setStatus('toggleStatus',e.message,false)}}
+async function saveUser(operation){const user_id=$('guestUser').value,actions=selectedGrants();if(!user_id){setStatus('linkStatus','Choose a user first.',false);return}try{const result=await post({operation,user_id,actions}),links=savedLinks(),prior=data.guest_configuration?.users?.[user_id]||{};if(operation==='create_link'){links[user_id]=result.url;localStorage.setItem(LINK_KEY,JSON.stringify(links));$('linkOutput').value=result.url;setStatus('linkStatus','Link created. It is available to admins here; share it securely.')}else if(operation==='revoke_link'){delete links[user_id];localStorage.setItem(LINK_KEY,JSON.stringify(links));$('linkOutput').value='';setStatus('linkStatus','Guest link revoked.')}else setStatus('linkStatus','Permissions saved.');data.guest_configuration.users||={};data.guest_configuration.users[user_id]={enabled:operation==='create_link'||(operation==='set_grants'&&!!prior.enabled),has_link:operation==='create_link'||(operation==='set_grants'&&!!prior.has_link),actions};if(operation==='set_grants'&&prior.has_link)void refreshSelectedLink()}catch(e){setStatus('linkStatus',e.message,false)}}
+async function saveTitle(){try{const title=$('pageTitle').value.trim();await post({operation:'set_guest_page_title',title});data.guest_configuration.page_title=title||'Guest access';setStatus('titleStatus','Guest page title saved.')}catch(e){setStatus('titleStatus',e.message,false)}}
+async function resetLockouts(){if(!confirm('Clear all guest link IP lockouts?'))return;try{await post({operation:'reset_guest_lockouts'});$('lockoutStatus').textContent='All guest link IP lockouts cleared.'}catch(e){$('lockoutStatus').textContent=e.message}}
+async function saveGateSensor(){try{const entity=$('gateEntity').value.trim();await post({operation:'set_gate_state_sensor',entity_id:entity});setStatus('gateStatus',entity?'Gate state sensor saved. On means open; off means closed.':'Gate sensor removed.')}catch(e){setStatus('gateStatus',e.message,false)}}
+document.addEventListener('DOMContentLoaded',async()=>{const back=$('backLink');back.href='/akuvox-ac/index';back.addEventListener('click',e=>{if(window.parent!==window){e.preventDefault();window.parent.postMessage({type:'akuvox-nav',view:'index',slug:'index'},location.origin)}});$('guestUser').addEventListener('change',renderUser);$('createLink').addEventListener('click',()=>saveUser('create_link'));$('revokeLink').addEventListener('click',()=>saveUser('revoke_link'));$('saveGrants').addEventListener('click',()=>saveUser('set_grants'));$('saveTitle').addEventListener('click',saveTitle);$('resetLockouts').addEventListener('click',resetLockouts);$('saveGate').addEventListener('click',saveGateSensor);$('saveToggle').addEventListener('click',saveToggle);$('copyLink').addEventListener('click',async()=>{if(!$('linkOutput').value)return;try{await navigator.clipboard.writeText($('linkOutput').value);setStatus('linkStatus','Link copied to clipboard.')}catch(_){$('linkOutput').select();document.execCommand('copy');setStatus('linkStatus','Link copied to clipboard.')}});try{data=await getSettings();devices=Array.isArray(data.devices)?data.devices:[];data.guest_configuration||={users:{},actions:{},cameras:[]};data.guest_configuration.custom_toggles||=[];renderUsers();renderActions();renderCustomToggles();$('pageTitle').value=data.guest_configuration.page_title||'Guest access';$('lockoutStatus').textContent=`${Number(data.guest_configuration.active_ip_lockouts||0)} IP addresses currently locked out.`;$('gateEntity').value=data.guest_configuration.gate_state_entity||''}catch(e){$('loadError').textContent=e.message;$('loadError').hidden=false}});
+</script>
+</body>
+</html>
