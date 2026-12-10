@@ -88,6 +88,14 @@
       .schedule-window-header{ flex-direction:column; align-items:flex-start; }
       .schedule-window-header .btn{ width:100%; }
     }
+    .settings-nav{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.4rem;padding:.45rem;margin:.75rem 0 1rem;border:1px solid var(--border);border-radius:.85rem;background:#08111f;}
+    .settings-nav a{display:flex;align-items:center;justify-content:center;gap:.4rem;min-height:44px;padding:.45rem .55rem;border-radius:.6rem;color:#b9c9dc;text-align:center;text-decoration:none;font-size:.86rem;}
+    .settings-nav a:focus-visible{outline:2px solid #278bff;outline-offset:1px;}
+    .settings-nav a.active{color:#fff;background:#12427a;box-shadow:inset 0 0 0 1px rgba(39,139,255,.55);}
+    .settings-section{scroll-margin-top:.75rem;margin:0 0 1rem;}
+    .settings-section-heading{border-bottom:1px solid var(--border);padding:0 0 .65rem;margin:.25rem 0 .85rem;}
+    .settings-section-heading h3{font-size:1.1rem;font-weight:700;margin:0;}
+    .settings-section-heading p{color:var(--muted);font-size:.84rem;margin:.25rem 0 0;}
   </style>
 </head>
 <body>
@@ -3126,7 +3134,16 @@ document.addEventListener('DOMContentLoaded', async () => {
     <span id="busy" class="spinner-border spinner-border-sm" role="status" aria-hidden="true" style="display:none;"></span>
   </div>
 
-  <div class="card mt-3">
+  <nav class="settings-nav" aria-label="Settings sections">
+    <a href="#accessSettings" aria-controls="settingsContent"><i class="bi bi-shield-lock"></i> Access & devices</a>
+    <a href="#systemSettings" aria-controls="settingsContent"><i class="bi bi-sliders"></i> System</a>
+    <a href="#userSettings" aria-controls="settingsContent"><i class="bi bi-people"></i> Users & alerts</a>
+    <a href="#diagnosticsSettings" aria-controls="settingsContent"><i class="bi bi-activity"></i> Diagnostics</a>
+  </nav>
+
+  <div class="settings-section-heading" aria-live="polite"><h3 id="settingsSectionTitle">Access & devices</h3><p id="settingsSectionDescription">Configure cameras, access groups and schedules.</p></div>
+  <div id="settingsContent" role="region" aria-labelledby="settingsSectionTitle">
+  <div class="card mt-3" id="diagnosticsSettings" data-settings-group="diagnostics">
     <div class="card-body d-flex flex-wrap justify-content-between align-items-center gap-2">
       <div>
         <div class="fw-semibold">Device diagnostics</div>
@@ -3147,7 +3164,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     </div>
   </div>
 
-  <div class="card mt-3">
+  <div class="card mt-3" id="accessSettings" data-settings-group="access">
     <div class="card-header text-white">Add a device</div>
     <div class="card-body">
       <p class="muted small">Choose a type to show its setup options. Intercoms and keypads are added through Home Assistant. Hikvision ANPR cameras send events to this integration.</p>
@@ -3171,7 +3188,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     </div>
   </div>
 
-  <div class="card mt-3">
+  <div class="card mt-3" data-settings-group="access">
     <div class="card-header text-white">Guest access</div>
     <div class="card-body d-flex flex-column align-items-start gap-2">
       <p class="muted mb-1">Manage each user’s guest URL and permissions, shared action buttons, and link protection together.</p>
@@ -3179,7 +3196,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     </div>
   </div>
 
-  <div class="card mt-3">
+  <div class="card mt-3" id="systemSettings" data-settings-group="system">
     <div class="card-header text-white">Automatic Change Sync Delay</div>
     <div class="card-body">
       <p class="muted">Set how long to wait before automatically syncing user updates to every participating device. Lower values push changes out sooner, while higher values batch multiple edits together. Choose between 5 and 60 minutes.</p>
@@ -3191,7 +3208,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     </div>
   </div>
 
-  <div class="card mt-3">
+  <div class="card mt-3" data-settings-group="system">
     <div class="card-header text-white">Event History Limit</div>
     <div class="card-body">
       <p class="muted">Choose how many access events the dashboard keeps at once. Newer events appear first, and older entries are removed once the limit is reached.</p>
@@ -3212,7 +3229,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     </div>
   </div>
 
-  <div class="card mt-3">
+  <div class="card mt-3" data-settings-group="system">
     <div class="card-header text-white">Health Check Interval</div>
     <div class="card-body">
       <p class="muted">Control how often the integration pings each device to confirm it is online. Shorter intervals detect offline devices faster but increase network traffic. Choose between 10 and 300 seconds.</p>
@@ -3224,7 +3241,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     </div>
   </div>
 
-  <div class="card mt-3">
+  <div class="card mt-3" data-settings-group="system">
     <div class="card-header text-white">HACS Auto Update</div>
     <div class="card-body">
       <p class="muted">Check the HACS update entity for this integration at a specific time each day. You can let it install available updates automatically and restart Home Assistant afterwards.</p>
@@ -3275,7 +3292,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     </div>
   </div>
 
-  <div class="card mt-3">
+  <div class="card mt-3" data-settings-group="system">
     <div class="card-header text-white">Integrity Check Interval</div>
     <div class="card-body">
       <p class="muted">Integrity checks automatically compare each device's data with the server so everything stays accurate and up to date. Choose how often to run them (minimum 5 minutes, maximum 24 hours).</p>
@@ -3291,7 +3308,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     </div>
   </div>
 
-  <div class="card mt-3">
+  <div class="card mt-3" id="userSettings" data-settings-group="users">
     <div class="card-header text-white">User Credential Prompts</div>
     <div class="card-body">
       <p class="muted">Toggle which credential types are shown during user setup. Turn off any you do not need.</p>
@@ -3321,7 +3338,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     </div>
   </div>
 
-  <div class="card mt-3">
+  <div class="card mt-3" data-settings-group="access">
     <div class="card-header text-white">Device Access Groups</div>
     <div class="card-body">
       <p class="muted">Pick which user groups can sync to each device. Users must share at least one selected group to gain access on that device.</p>
@@ -3329,7 +3346,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     </div>
   </div>
 
-  <div class="card mt-3 schedule-card" id="access-schedules">
+  <div class="card mt-3 schedule-card" id="access-schedules" data-settings-group="access">
     <div class="card-header d-flex flex-column flex-lg-row justify-content-between align-items-lg-center gap-2">
       <div>
         <div class="fw-semibold text-white">Access Schedules</div>
@@ -3372,7 +3389,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     </div>
   </div>
 
-  <div class="card mt-3">
+  <div class="card mt-3" data-settings-group="users">
     <div class="card-header d-flex justify-content-between align-items-center">
       <span class="text-white">Alert Targets</span>
       <select id="addTargetSelect" class="form-select form-select-sm" style="width:auto;"></select>
@@ -3384,5 +3401,60 @@ document.addEventListener('DOMContentLoaded', async () => {
     </div>
   </div>
 </div>
+  </div>
+<script>
+function initSettingsSectionNavigation(){
+  const nav = document.querySelector('.settings-nav');
+  const cards = Array.from(document.querySelectorAll('[data-settings-group]'));
+  if (!nav || !cards.length) return;
+  const links = Array.from(nav.querySelectorAll('a[href^="#"]'));
+  const titles = {
+    access: ['Access & devices', 'Configure cameras, access groups and schedules.'],
+    system: ['System', 'Adjust sync, event retention, health checks and automatic updates.'],
+    users: ['Users & alerts', 'Choose which credentials appear on user forms and where alerts are sent.'],
+    diagnostics: ['Diagnostics', 'View support logs or inspect recent device requests.'],
+  };
+  const title = document.getElementById('settingsSectionTitle');
+  const description = document.getElementById('settingsSectionDescription');
+
+  function activate(group, updateHash){
+    if (!titles[group]) return;
+    cards.forEach((card) => { card.hidden = card.dataset.settingsGroup !== group; });
+    links.forEach((link) => {
+      const target = document.getElementById(decodeURIComponent(link.hash.slice(1)));
+      const active = target?.dataset.settingsGroup === group;
+      link.classList.toggle('active', active);
+      if (active) link.setAttribute('aria-current', 'page');
+      else link.removeAttribute('aria-current');
+    });
+    title.textContent = titles[group][0];
+    description.textContent = titles[group][1];
+    if (updateHash) {
+      const link = links.find((item) => document.getElementById(decodeURIComponent(item.hash.slice(1)))?.dataset.settingsGroup === group);
+      if (link) history.replaceState(null, '', `${location.pathname}${location.search}${link.hash}`);
+    }
+  }
+
+  function activateFromHash(){
+    const id = decodeURIComponent(location.hash.slice(1));
+    const target = id ? document.getElementById(id) : null;
+    const card = target?.matches('[data-settings-group]') ? target : target?.closest('[data-settings-group]');
+    activate(card?.dataset.settingsGroup || 'access', !id);
+    if (id && target && card && target !== card) requestAnimationFrame(() => target.scrollIntoView({ block: 'start' }));
+  }
+
+  links.forEach((link) => link.addEventListener('click', (event) => {
+    const target = document.getElementById(decodeURIComponent(link.hash.slice(1)));
+    const group = target?.dataset.settingsGroup;
+    if (!group) return;
+    event.preventDefault();
+    activate(group, true);
+    document.querySelector('.settings-section-heading').scrollIntoView({ block: 'start', behavior: 'smooth' });
+  }));
+  window.addEventListener('hashchange', activateFromHash);
+  activateFromHash();
+}
+document.addEventListener('DOMContentLoaded', initSettingsSectionNavigation);
+</script>
 </body>
 </html>

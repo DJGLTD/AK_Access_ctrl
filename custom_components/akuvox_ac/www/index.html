@@ -1378,12 +1378,16 @@ function deviceArtwork(model){
 function renderDevices(devs){
   const host = $('#deviceOverview');
   if (!host) return;
-  const onlineCount = (devs || []).filter(d => !!d.online).length;
+  const configuredDevices = Array.isArray(devs) ? devs : [];
+  const hasAnprCamera = configuredDevices.some(d => String(d?.type || '').trim().toUpperCase() === 'ANPR');
+  const anprHistoryLink = document.querySelector('[data-anpr-history-link]');
+  if (anprHistoryLink) anprHistoryLink.hidden = !hasAnprCamera;
+  const onlineCount = configuredDevices.filter(d => !!d.online).length;
   const deviceSub = document.getElementById('kpiDevicesSub');
   if (deviceSub) {
     deviceSub.textContent = `${onlineCount} Online Device${onlineCount === 1 ? '' : 's'}`;
   }
-  const cards = (devs || []).map(d => {
+  const cards = configuredDevices.map(d => {
     const isAnpr = String(d.type || '').toUpperCase() === 'ANPR';
     const online = !!d.online;
     const statusKeyRaw = d.status ?? (online ? 'online' : 'offline');
@@ -2107,7 +2111,7 @@ function applyEventFilter(){
   const html = list.map(e => {
     const when = formatEventFeedTimestamp(e);
     const info = describeEventForDisplay(e);
-    const cls  = classifyEvent(e, info.highlight);
+    const cls  = info.category === 'call' ? 'ok' : classifyEvent(e, info.highlight);
     const iconClass = cls === 'bad' ? 'bad' : (info.category === 'call' ? 'call' : '');
     const icon = info.category === 'call'
       ? 'bi-telephone-fill'
@@ -2127,6 +2131,34 @@ function applyEventFilter(){
   const baseEmptyMessage = EVENT_EMPTY_MESSAGES[eventFilterMode] || EVENT_EMPTY_MESSAGES.all;
   const emptyMessage = filterLabel ? `${baseEmptyMessage} for ${filterLabel}` : baseEmptyMessage;
   listEl.innerHTML = html || `<li class="event-item"><span class="event-title dim">${emptyMessage}</span></li>`;
+}
+
+function removeDuplicateCallEvents(events){
+  const duplicateCallLogIndexes = new Set();
+  const callEvents = (events || []).filter(event => event?._category === 'call');
+  for (let i = 0; i < callEvents.length; i++){
+    const first = callEvents[i];
+    const firstSource = String(first._source || first.Source || first.source || '').toLowerCase();
+    if (firstSource !== 'call_log' || !first._t) continue;
+    const firstTime = Math.abs(Number(first._t)) < 1e12 ? Number(first._t) * 1000 : Number(first._t);
+    const contact = normalizeUserMatch(getCallContact(first));
+    if (!contact) continue;
+    for (let j = 0; j < callEvents.length; j++){
+      if (i === j) continue;
+      const other = callEvents[j];
+      const otherSource = String(other._source || other.Source || other.source || '').toLowerCase();
+      if (otherSource === 'call_log' || !other._t) continue;
+      const otherTime = Math.abs(Number(other._t)) < 1e12 ? Number(other._t) * 1000 : Number(other._t);
+      const otherContact = normalizeUserMatch(getCallContact(other));
+      if (!otherContact || contact !== otherContact || Math.abs(firstTime - otherTime) > 5000) continue;
+      const firstDevice = String(first._device_id || first._device || '').trim().toLowerCase();
+      const otherDevice = String(other._device_id || other._device || '').trim().toLowerCase();
+      if (firstDevice && otherDevice && firstDevice !== otherDevice) continue;
+      duplicateCallLogIndexes.add(events.indexOf(first));
+      break;
+    }
+  }
+  return (events || []).filter((_, index) => !duplicateCallLogIndexes.has(index));
 }
 
 function renderEvents(devs, aggregated){
@@ -2176,8 +2208,9 @@ function renderEvents(devs, aggregated){
     });
   });
 
-  events.sort((a,b)=> (b._t||0) - (a._t||0));
-  cachedEvents = events;
+  const visibleEvents = removeDuplicateCallEvents(events);
+  visibleEvents.sort((a,b)=> (b._t||0) - (a._t||0));
+  cachedEvents = visibleEvents;
   applyEventFilter();
 }
 
@@ -3834,7 +3867,7 @@ function startNextSyncCountdown(iso, fallbackTime){
             <div class="p-4 text-muted">Loading…</div>
           </div>
         </div>
-        <div class="panel-footer"><span>All configured devices</span><i class="bi bi-arrow-right ms-2"></i><a class="panel-link ms-2" href="/akuvox-ac/anpr-history">ANPR vehicle search</a></div>
+        <div class="panel-footer"><span>All configured devices</span><i class="bi bi-arrow-right ms-2"></i><a class="panel-link ms-2" data-anpr-history-link href="/akuvox-ac/anpr-history" hidden>ANPR vehicle search</a></div>
       </article>
 
       <article class="card" id="sectionAlerts">

@@ -1729,7 +1729,7 @@ function applyEventFilter(){
   const html = list.map(e => {
     const when = formatWhen(eventTimestampValue(e));
     const info = describeEventForDisplay(e);
-    const cls = classifyEvent(e, info.highlight);
+    const cls = info.category === 'call' ? 'ok' : classifyEvent(e, info.highlight);
     return `<li class="event-item" data-category="${info.category}">
       <span class="event-title ${cls}">${escapeHtml(info.title)}</span>
       <div class="event-time">${escapeHtml(when)}</div>
@@ -1738,6 +1738,34 @@ function applyEventFilter(){
   const baseEmptyMessage = EVENT_EMPTY_MESSAGES[eventFilterMode] || EVENT_EMPTY_MESSAGES.all;
   const emptyMessage = filterLabel ? `${baseEmptyMessage} for ${filterLabel}` : baseEmptyMessage;
   listEl.innerHTML = html || `<li class="event-item"><span class="event-title dim">${emptyMessage}</span></li>`;
+}
+
+function removeDuplicateCallEvents(events){
+  const duplicateCallLogIndexes = new Set();
+  const callEvents = (events || []).filter(event => event?._category === 'call');
+  for (let i = 0; i < callEvents.length; i++){
+    const first = callEvents[i];
+    const firstSource = String(first._source || first.Source || first.source || '').toLowerCase();
+    if (firstSource !== 'call_log' || !first._t) continue;
+    const firstTime = Math.abs(Number(first._t)) < 1e12 ? Number(first._t) * 1000 : Number(first._t);
+    const contact = normalizeUserMatch(getCallContact(first));
+    if (!contact) continue;
+    for (let j = 0; j < callEvents.length; j++){
+      if (i === j) continue;
+      const other = callEvents[j];
+      const otherSource = String(other._source || other.Source || other.source || '').toLowerCase();
+      if (otherSource === 'call_log' || !other._t) continue;
+      const otherTime = Math.abs(Number(other._t)) < 1e12 ? Number(other._t) * 1000 : Number(other._t);
+      const otherContact = normalizeUserMatch(getCallContact(other));
+      if (!otherContact || contact !== otherContact || Math.abs(firstTime - otherTime) > 5000) continue;
+      const firstDevice = String(first._device_id || first._device || '').trim().toLowerCase();
+      const otherDevice = String(other._device_id || other._device || '').trim().toLowerCase();
+      if (firstDevice && otherDevice && firstDevice !== otherDevice) continue;
+      duplicateCallLogIndexes.add(events.indexOf(first));
+      break;
+    }
+  }
+  return (events || []).filter((_, index) => !duplicateCallLogIndexes.has(index));
 }
 
 function renderEvents(devs, aggregated){
@@ -1782,8 +1810,9 @@ function renderEvents(devs, aggregated){
     });
   });
 
-  events.sort((a,b)=> (b._t||0) - (a._t||0));
-  cachedEvents = events;
+  const visibleEvents = removeDuplicateCallEvents(events);
+  visibleEvents.sort((a,b)=> (b._t||0) - (a._t||0));
+  cachedEvents = visibleEvents;
   applyEventFilter();
 }
 
