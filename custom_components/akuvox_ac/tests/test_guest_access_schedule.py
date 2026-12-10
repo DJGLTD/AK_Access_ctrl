@@ -52,6 +52,13 @@ def test_guest_access_window_blocks_outside_hours_then_opens_at_schedule_start(m
     assert http_module._guest_access_window(profile, root)["active"] is True
 
 
+def test_early_guest_session_lasts_until_after_next_access_window():
+    now = datetime(2026, 12, 9, 8, 30, tzinfo=timezone.utc).timestamp()
+    window = {"active": False, "next_access_at": "2026-12-12T09:00:00+00:00"}
+
+    assert http_module._guest_session_ttl(window, now) == 3 * 24 * 60 * 60 + 3600
+
+
 def test_guest_action_is_rejected_outside_assigned_schedule(monkeypatch):
     now = datetime(2026, 12, 9, 8, 30, tzinfo=timezone.utc)
     profile = {"name": "Debs", "status": "active", "schedule_name": "Site hours"}
