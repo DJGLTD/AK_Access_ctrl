@@ -88,6 +88,7 @@
     .settings-nav{position:sticky;top:0;z-index:5;display:flex;gap:.5rem;overflow-x:auto;padding:.65rem;margin:1rem 0 1.5rem;border:1px solid rgba(27,41,66,.9);border-radius:.85rem;background:rgba(8,17,31,.94);backdrop-filter:blur(12px);}
     .settings-nav a{display:inline-flex;align-items:center;gap:.45rem;min-height:40px;padding:.45rem .8rem;border-radius:.6rem;color:#b9c9dc;text-decoration:none;white-space:nowrap;font-size:.88rem;transition:background-color .16s ease,color .16s ease;}
     .settings-nav a:hover,.settings-nav a:focus-visible{color:#fff;background:#152942;outline:2px solid #278bff;outline-offset:1px;}
+    .settings-nav a.active{color:#fff;background:#12427a;box-shadow:inset 0 0 0 1px rgba(39,139,255,.55);}
     .settings-section{scroll-margin-top:5.25rem;margin:0 0 2rem;}
     .settings-section-heading{display:flex;align-items:baseline;justify-content:space-between;gap:1rem;flex-wrap:wrap;border-bottom:1px solid var(--border);padding:0 0 .65rem;margin-bottom:.9rem;}
     .settings-section-heading h3{font-size:1.08rem;font-weight:700;margin:0;text-wrap:balance;}
@@ -3347,10 +3348,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   </div>
 
   <nav class="settings-nav" aria-label="Settings sections">
-    <a href="#accessSettings"><i class="bi bi-shield-lock"></i> Access & devices</a>
-    <a href="#systemSettings"><i class="bi bi-sliders"></i> System</a>
-    <a href="#userSettings"><i class="bi bi-people"></i> Users & alerts</a>
-    <a href="#diagnosticsSettings"><i class="bi bi-activity"></i> Diagnostics</a>
+    <a href="#accessSettings" aria-controls="accessSettings"><i class="bi bi-shield-lock"></i> Access & devices</a>
+    <a href="#systemSettings" aria-controls="systemSettings"><i class="bi bi-sliders"></i> System</a>
+    <a href="#userSettings" aria-controls="userSettings"><i class="bi bi-people"></i> Users & alerts</a>
+    <a href="#diagnosticsSettings" aria-controls="diagnosticsSettings"><i class="bi bi-activity"></i> Diagnostics</a>
   </nav>
   <section class="settings-section" id="accessSettings">
     <header class="settings-section-heading"><h3>Access & devices</h3><p>Configure third-party access, cameras, device groups and user schedules.</p></header>
@@ -3633,5 +3634,47 @@ document.addEventListener('DOMContentLoaded', async () => {
     </div>
   </section>
 </div>
+<script>
+function initSettingsSectionNavigation(){
+  const nav = document.querySelector('.settings-nav');
+  const sections = Array.from(document.querySelectorAll('.settings-section'));
+  if (!nav || !sections.length) return;
+  const links = Array.from(nav.querySelectorAll('a[href^="#"]'));
+
+  function activate(section, updateHash){
+    if (!section) return;
+    sections.forEach((item) => { item.hidden = item !== section; });
+    links.forEach((link) => {
+      const active = link.getAttribute('href') === `#${section.id}`;
+      link.classList.toggle('active', active);
+      if (active) link.setAttribute('aria-current', 'page');
+      else link.removeAttribute('aria-current');
+    });
+    if (updateHash) {
+      history.replaceState(null, '', `${location.pathname}${location.search}#${section.id}`);
+    }
+  }
+
+  function activateFromHash(){
+    const id = decodeURIComponent(location.hash.slice(1));
+    const target = id ? document.getElementById(id) : null;
+    const section = target?.closest('.settings-section') || sections.find((item) => item.id === id) || sections[0];
+    activate(section, !id);
+    if (id && target && target !== section) requestAnimationFrame(() => target.scrollIntoView({ block: 'start' }));
+  }
+
+  links.forEach((link) => link.addEventListener('click', (event) => {
+    const id = link.getAttribute('href').slice(1);
+    const section = sections.find((item) => item.id === id);
+    if (!section) return;
+    event.preventDefault();
+    activate(section, true);
+    section.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  }));
+  window.addEventListener('hashchange', activateFromHash);
+  activateFromHash();
+}
+document.addEventListener('DOMContentLoaded', initSettingsSectionNavigation);
+</script>
 </body>
 </html>
