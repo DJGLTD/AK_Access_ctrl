@@ -8267,15 +8267,29 @@ def _guest_action_response(
     return response
 
 
-def _guest_user_is_active(profile: Any) -> bool:
+def _guest_user_is_active(profile: Any, now: Optional[dt.datetime] = None) -> bool:
     if not isinstance(profile, dict) or not profile:
         return False
     if str(profile.get("status") or "active").strip().lower() != "active":
         return False
-    today = dt_util.now().date()
+    today = (now or dt_util.now()).date()
     start = _parse_access_date(profile.get("access_start"))
     end = _parse_access_date(profile.get("access_end"))
     return not (start and start > today) and not (end and end < today)
+
+
+def _guest_session_ttl(access_window: Dict[str, Any], now: float) -> int:
+    """Keep early guest sessions alive until their next access window opens."""
+    default_ttl = 1800
+    if access_window.get("active") or not access_window.get("next_access_at"):
+        return default_ttl
+    try:
+        next_access = dt.datetime.fromisoformat(str(access_window["next_access_at"]))
+        if next_access.tzinfo is None:
+            next_access = next_access.replace(tzinfo=dt_util.now().tzinfo)
+        return max(default_ttl, int(next_access.timestamp() - now) + default_ttl)
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return default_ttl
 
 
 def _guest_access_window(
@@ -8295,7 +8309,7 @@ def _guest_access_window(
         schedules = schedule_store.all() if schedule_store else {}
     except Exception:
         schedules = {}
-    active = _guest_user_is_active(profile) and access_schedule_is_active(profile, schedules, current)
+    active = _guest_user_is_active(profile, current) and access_schedule_is_active(profile, schedules, current)
     if active:
         return {"active": True, "next_access_at": None}
     next_start = next_access_schedule_start(profile, schedules, current)
@@ -8991,7 +9005,7 @@ class AkuvoxGuestSession(HomeAssistantView):
             return web.json_response({"ok": False, "error": "too many active sessions"}, status=503)
         sessions[session_hash] = {
             "user_id": user_id,
-            "expires_at": time.time() + 1800,
+            "expires_at": now + _guest_session_ttl(access_window, now),
             "actions": sorted(grants),
             "last_actions": [],
         }
@@ -9008,7 +9022,7 @@ class AkuvoxGuestSession(HomeAssistantView):
         response.set_cookie(
             "akuvox_guest_session",
             raw_session,
-            max_age=1800,
+            max_age=_guest_session_ttl(access_window, now),
             httponly=True,
             secure=True,
             samesite="Strict",
