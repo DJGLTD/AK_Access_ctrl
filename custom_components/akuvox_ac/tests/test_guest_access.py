@@ -763,27 +763,27 @@ def test_guest_and_dashboard_control_pages_are_wired_without_exposing_secrets():
     guest_html = (www / "guest_access.html").read_text(encoding="utf-8")
     guest_js = (www / "guest_access.js").read_text(encoding="utf-8")
     settings_html = (www / "settings.html").read_text(encoding="utf-8")
+    guest_settings_html = (www / "guest_settings.html").read_text(encoding="utf-8")
     dashboard_html = (www / "index.html").read_text(encoding="utf-8")
     assert '/api/akuvox_ac/guest/session' in guest_js
     assert "history.replaceState" not in guest_js
     assert "sessionStorage.getItem('akuvox_guest_link_secret')" in guest_js
     assert "sessionStorage.setItem('akuvox_guest_link_secret', fragment)" in guest_js
-    assert 'id="guestAccessCard"' in settings_html
-    assert 'id="guestActionConfigCard"' in settings_html
-    assert "Configure each action once for everyone" in settings_html
-    assert "Guest links use your configured external HTTPS address" in settings_html
-    assert "akuvox_guest_links_by_user" in settings_html
-    assert "guestCreateLinkBtn" in settings_html
+    assert 'id="guestAccessCard"' not in settings_html
+    assert 'id="guestActionConfigCard"' not in settings_html
+    assert 'href="/akuvox-ac/guest-settings"' in settings_html
+    assert 'id="guestUser"' in guest_settings_html
+    assert 'id="actionCards"' in guest_settings_html
+    assert "akuvox_guest_links_by_user" in guest_settings_html
+    assert "operation:'get_link'" in guest_settings_html
+    assert "set_custom_toggle" in guest_settings_html
+    assert 'id="pageTitle"' in guest_settings_html
+    assert 'id="resetLockouts"' in guest_settings_html
+    assert 'id="gateEntity"' in guest_settings_html
     assert "anprCreateBtn" in settings_html
-    assert "refreshSelectedGuestLink" in settings_html
-    assert "operation:'get_link'" in settings_html
-    assert 'id="guestPageTitleInput"' in settings_html
-    assert 'id="guestResetLockoutsBtn"' in settings_html
-    assert 'id="guestGateStateEntity"' in settings_html
+    assert "refreshSelectedLink" in guest_settings_html
     mobile_settings = (www / "settings-mob.html").read_text(encoding="utf-8")
-    assert 'id="guestGateStateEntity"' in mobile_settings
-    assert 'id="guestPageTitleInput"' in mobile_settings
-    assert 'id="guestResetLockoutsBtn"' in mobile_settings
+    assert 'href="/akuvox-ac/guest-settings"' in mobile_settings
     assert "hasLightsToggle" in guest_js
     assert "Outside lights" in guest_js
     assert "lightsState === 'on' ? 'ON'" in guest_js

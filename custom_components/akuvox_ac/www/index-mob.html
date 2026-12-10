@@ -3003,6 +3003,7 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('btnUpdateAccessEvents')?.addEventListener('click', updateAccessEvents);
   document.getElementById('btnHacsAutoUpdate')?.addEventListener('click', runHacsAutoUpdate);
   document.getElementById('btnRebootAll')?.addEventListener('click', rebootAll);
+  document.getElementById('btnGuestSettings')?.addEventListener('click', (e) => { e.preventDefault(); openInApp('guest-settings'); });
   document.getElementById('btnGlobalSettings')?.addEventListener('click', (e) => {
     e.preventDefault();
     openInApp('settings');
@@ -3136,6 +3137,7 @@ function startNextSyncCountdown(iso, fallbackTime){
         <button id="btnUpdateAccessEvents" class="btn btn-sm btn-outline-light"><i class="bi bi-journal-arrow-down"></i> Update Access Events</button>
         <button id="btnHacsAutoUpdate" class="btn btn-sm btn-outline-light"><i class="bi bi-cloud-arrow-down"></i> System Update</button>
         <button id="btnRebootAll" class="btn btn-sm btn-outline-light"><i class="bi bi-arrow-repeat"></i> Reboot All</button>
+        <button id="btnGuestSettings" class="btn btn-sm btn-outline-info"><i class="bi bi-person-lock"></i> Guest Settings</button>
         <button id="btnGlobalSettings" class="btn btn-sm btn-outline-light"><i class="bi bi-gear-wide-connected"></i> Global Settings</button>
       </div>
       <div class="kpi-group">

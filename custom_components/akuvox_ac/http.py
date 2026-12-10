@@ -1748,6 +1748,11 @@ DASHBOARD_ROUTES: Dict[str, str] = {
     "settings.html": "settings",
     "settings-mob": "settings-mob",
     "settings-mob.html": "settings-mob",
+    "guest-settings": "guest_settings",
+    "guest_settings": "guest_settings",
+    "guest_settings.html": "guest_settings",
+    "guest-settings-mob": "guest_settings",
+    "guest-settings-mob.html": "guest_settings",
     "diagnostics": "diagnostics",
     "diagnostics.html": "diagnostics",
     "diagnostics-mob": "diagnostics-mob",
@@ -4159,6 +4164,8 @@ class AkuvoxDashboardView(HomeAssistantView):
             raise web.HTTPNotFound()
 
         hass: HomeAssistant = request.app["hass"]
+        if target == "guest_settings" and not _request_can_manage_dashboard_access(request, hass):
+            target = "unauthorized-mob" if _request_prefers_mobile(request) else "unauthorized"
         if target not in ("unauthorized", "unauthorized-mob") and _request_hass_user(request) is not None:
             if not _request_can_access_dashboard(hass, request):
                 if _request_can_access_self_service(hass, request):

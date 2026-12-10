@@ -2821,6 +2821,7 @@ async function loadData(){
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
+  document.getElementById('openGuestSettings')?.addEventListener('click', (e) => { e.preventDefault(); openInApp('guest-settings'); });
   document.getElementById('deviceSetupType')?.addEventListener('change', renderDeviceSetupType);
   document.getElementById('anprCreateBtn')?.addEventListener('click', createAnprCamera);
   document.getElementById('guestSaveGateStateBtn')?.addEventListener('click', saveGuestGateStateSensor);
@@ -3171,36 +3172,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   </div>
 
   <div class="card mt-3">
-    <div class="card-header text-white">Guest link settings</div>
-    <div class="card-body">
-      <label class="form-label" for="guestPageTitleInput">Public page title</label>
-      <input class="form-control" id="guestPageTitleInput" maxlength="100" placeholder="Guest access" autocomplete="off">
-      <div class="muted small mt-1">Shown above the guest-specific greeting.</div>
-      <button class="btn btn-outline-info mt-2" id="guestSavePageTitleBtn" type="button">Save page title</button>
-      <div id="guestPageTitleStatus" class="small mt-2 muted" role="status"></div>
-      <div class="d-flex flex-wrap align-items-center gap-2 mt-3">
-        <span id="guestLockoutStatus" class="small muted" role="status"></span>
-        <button class="btn btn-outline-warning btn-sm" id="guestResetLockoutsBtn" type="button">Reset IP lockouts</button>
-      </div>
-      <hr>
-      <h3 class="h6">Gate open sensor</h3>
-      <p class="muted small">Set the Home Assistant entity that tells guest links whether the gate is open. For this setup, <code>switch.close_gate</code> is on when open and off when closed. The guest page will use one button to open or close the gate.</p>
-      <label class="form-label" for="guestGateStateEntity">Gate state entity</label>
-      <input class="form-control" id="guestGateStateEntity" placeholder="switch.close_gate" autocomplete="off">
-      <button class="btn btn-outline-info mt-2" id="guestSaveGateStateBtn" type="button">Save gate sensor</button>
-      <div id="guestGateStateStatus" class="small mt-2 muted" role="status"></div>
-      <hr>
-      <h3 class="h6">Custom ON/OFF buttons</h3>
-      <p class="muted small">Add one state-aware guest control for a Home Assistant light or switch. Users granted this button can turn it both on and off.</p>
-      <label class="form-label" for="guestCustomToggleLabel">Button name</label>
-      <input class="form-control mb-2" id="guestCustomToggleLabel" maxlength="48" placeholder="Garden lights">
-      <label class="form-label" for="guestCustomToggleEntity">Home Assistant light or switch</label>
-      <input class="form-control mb-2" id="guestCustomToggleEntity" placeholder="switch.garden_lights">
-      <label class="form-label" for="guestCustomToggleEntry">Akuvox device for event log</label>
-      <select class="form-select mb-2" id="guestCustomToggleEntry"></select>
-      <button class="btn btn-outline-info" id="guestCustomToggleSaveBtn" type="button">Save custom button</button>
-      <div id="guestCustomToggleStatus" class="small mt-2 muted" role="status"></div>
-      <div id="guestCustomToggleList" class="mt-2"></div>
+    <div class="card-header text-white">Guest access</div>
+    <div class="card-body d-flex flex-column align-items-start gap-2">
+      <p class="muted mb-1">Manage each user’s guest URL and permissions, shared action buttons, and link protection together.</p>
+      <a class="btn btn-primary" href="/akuvox-ac/guest-settings" id="openGuestSettings"><i class="bi bi-person-lock me-1"></i>Open Guest Settings</a>
     </div>
   </div>
 

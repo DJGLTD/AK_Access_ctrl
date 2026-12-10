@@ -3599,6 +3599,7 @@ document.addEventListener('DOMContentLoaded', () => {
     btn.addEventListener('click', runHacsAutoUpdate);
   });
   document.getElementById('btnRebootAll')?.addEventListener('click', rebootAll);
+  document.getElementById('btnGuestSettings')?.addEventListener('click', (e) => { e.preventDefault(); openInApp('guest-settings'); });
   document.getElementById('btnGlobalSettings')?.addEventListener('click', (e) => {
     e.preventDefault();
     openInApp('settings');
@@ -3740,6 +3741,7 @@ function startNextSyncCountdown(iso, fallbackTime){
         <button id="btnUpdateAccessEvents" class="btn btn-sm btn-outline-info"><i class="bi bi-arrow-counterclockwise"></i> Update Events</button>
         <button id="btnSystemUpdate" data-hacs-update class="btn btn-sm btn-outline-info"><i class="bi bi-cloud-arrow-down"></i> System Update</button>
         <button id="btnRebootAll" class="btn btn-sm btn-outline-light"><i class="bi bi-arrow-repeat"></i> Reboot All</button>
+        <button id="btnGuestSettings" class="btn btn-sm btn-outline-info"><i class="bi bi-person-lock"></i> Guest Settings</button>
         <button id="btnGlobalSettings" class="btn btn-sm btn-outline-light"><i class="bi bi-gear"></i> Global Settings</button>
       </div>
     </header>
