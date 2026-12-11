@@ -917,3 +917,10 @@ def test_admin_settings_expose_only_guest_link_presence_not_secret(monkeypatch):
     assert user == {"enabled": True, "has_link": True, "actions": ["gate_open"], "devices": []}
     assert "secret_hash" not in str(response)
     assert "private-value" not in str(response)
+
+
+def test_guest_settings_action_setup_binds_only_generated_action_cards():
+    html = (Path(http_module.STATIC_ROOT) / "guest_settings.html").read_text(encoding="utf-8")
+
+    assert "document.getElementById('actionCards').querySelectorAll('.action-card[data-action]')" in html
+    assert "document.querySelectorAll('.action-card').forEach(card=>{const c=cfgs" not in html
