@@ -8398,6 +8398,25 @@ def _guest_gate_state(hass: HomeAssistant, settings: Any) -> Optional[str]:
     return {"on": "open", "off": "closed"}.get(value)
 
 
+def _guest_gate_hold_open_active(hass: HomeAssistant, settings: Any) -> bool:
+    """Read whether the configured hold-open relay is active."""
+    configured = getattr(settings, "data", {}).get("guest_actions", {})
+    configured = configured if isinstance(configured, dict) else {}
+    config = configured.get("gate_hold_open", {})
+    config = config if isinstance(config, dict) else {}
+    entity_id = str(config.get("state_entity") or "switch.hold_gate_open").strip().lower()
+    if not re.fullmatch(r"[a-z_]+\.[a-z0-9_]+", entity_id):
+        return False
+    try:
+        value = str(getattr(hass.states.get(entity_id), "state", "") or "").strip().lower()
+    except Exception:
+        return False
+    if not value or value in {"unknown", "unavailable"}:
+        return False
+    active_state = str(config.get("active_state") or "on").strip().lower()
+    return value == active_state
+
+
 def _guest_gate_safety_blocked(hass: HomeAssistant, settings: Any) -> bool:
     """Return true only when the beam is blocked and gate-opening relays are inactive."""
     try:
@@ -8486,6 +8505,9 @@ def _guest_action_response(
         if actions.intersection({"gate_open", "gate_close", "gate_hold_open", "pedestrian_open"}):
             response["gate_state"] = _guest_gate_state(hass, settings)
             response["gate_safety_blocked"] = _guest_gate_safety_blocked(hass, settings)
+            response["gate_hold_open_active"] = (
+                "gate_hold_open" in actions and _guest_gate_hold_open_active(hass, settings)
+            )
     return response
 
 
@@ -9413,6 +9435,9 @@ class AkuvoxGuestAction(HomeAssistantView):
         if allowed.intersection({"gate_open", "gate_close", "gate_hold_open", "pedestrian_open"}):
             response["gate_state"] = _guest_gate_state(hass, settings)
             response["gate_safety_blocked"] = _guest_gate_safety_blocked(hass, settings)
+            response["gate_hold_open_active"] = (
+                "gate_hold_open" in allowed and _guest_gate_hold_open_active(hass, settings)
+            )
         response["custom_toggle_states"] = _guest_custom_toggle_states(hass, settings, allowed)
         return web.json_response(response)
 

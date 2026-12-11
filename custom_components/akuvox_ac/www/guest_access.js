@@ -19,6 +19,7 @@
     external_lights_off: ['Outside lights', 'Turn the lights off', '☼'],
   };
   let gateState = null;
+  let gateHoldOpenActive = false;
   let lightsState = null;
   let customToggleStates = {};
   let gateButton = null;
@@ -145,10 +146,13 @@
     accessDenied.hidden = true;
     applyStates(result);
     const actions = Array.isArray(result?.actions) ? result.actions : [];
-    const actionIds = JSON.stringify(actions.map(item => item?.id || '').sort());
+    const actionIds = JSON.stringify({
+      ids: actions.map(item => item?.id || '').sort(),
+      holdOpen: result.gate_hold_open_active === true,
+    });
     if (actionIds !== renderedActionIds) {
       renderedActionIds = actionIds;
-      render(actions, result.external_lights_state, result.gate_state, result.custom_toggle_states);
+      render(actions, result.external_lights_state, result.gate_state, result.custom_toggle_states, result.gate_hold_open_active === true);
     }
   }
 
@@ -228,6 +232,9 @@
   }
 
   function applyStates(result) {
+    if (result && Object.prototype.hasOwnProperty.call(result, 'gate_hold_open_active')) {
+      gateHoldOpenActive = result.gate_hold_open_active === true;
+    }
     if (result && Object.prototype.hasOwnProperty.call(result, 'gate_state')) {
       gateState = ['open', 'closed'].includes(result.gate_state) ? result.gate_state : null;
     }
@@ -254,10 +261,10 @@
     } catch (_) {}
   }
 
-  function addActionButton(item, {isLights = false, isGate = false, customToggleId = '', customToggleLabel = ''} = {}) {
+  function addActionButton(item, {isLights = false, isGate = false, isHoldClose = false, customToggleId = '', customToggleLabel = ''} = {}) {
     const button = document.createElement('button');
     button.type = 'button';
-    button.className = isLights || customToggleId ? 'lights-toggle' : isGate ? 'gate-toggle' : '';
+    button.className = isLights || customToggleId ? 'lights-toggle' : isGate || isHoldClose ? 'gate-toggle' : '';
     if (customToggleId) {
       button.dataset.customToggle = customToggleId;
       button.dataset.customLabel = customToggleLabel;
@@ -277,6 +284,10 @@
     } else if (isGate) {
       gateButton = button;
       updateGateButton();
+    } else if (isHoldClose) {
+      icon.textContent = '⌑';
+      title.textContent = 'Close gate';
+      detail.textContent = 'Gate is held open · Tap to close';
     } else {
       const [label, description, glyph] = actionButtonLabels[item.id] || [item.label, 'Send this request', '›'];
       icon.textContent = glyph;
@@ -294,6 +305,8 @@
         ? (lightsState === 'on' ? 'external_lights_off' : 'external_lights_on')
         : customToggleId
           ? (customToggleStates[customToggleId] === 'on' ? `custom_${customToggleId}_off` : `custom_${customToggleId}_on`)
+        : isHoldClose
+          ? 'gate_close'
         : isGate
           ? (gateState === 'open' ? 'gate_close' : 'gate_open')
           : item.id;
@@ -322,10 +335,11 @@
     controls.append(button);
   }
 
-  function render(actions, initialLightsState = null, initialGateState = null, initialCustomToggleStates = {}) {
+  function render(actions, initialLightsState = null, initialGateState = null, initialCustomToggleStates = {}, initialGateHoldOpenActive = false) {
     controls.replaceChildren();
     controls.hidden = false;
     gateState = ['open', 'closed'].includes(initialGateState) ? initialGateState : null;
+    gateHoldOpenActive = initialGateHoldOpenActive === true;
     lightsState = ['on', 'off'].includes(initialLightsState) ? initialLightsState : null;
     gateButton = null;
     lightsButton = null;
@@ -333,9 +347,11 @@
     const actionIds = new Set(available.map(item => item?.id));
     customToggleStates = initialCustomToggleStates && typeof initialCustomToggleStates === 'object' ? initialCustomToggleStates : {};
     const hasLightsToggle = actionIds.has('external_lights_on') && actionIds.has('external_lights_off');
-    const hasGateToggle = actionIds.has('gate_open') && actionIds.has('gate_close') && !actionIds.has('gate_hold_open');
+    const hasGateToggle = actionIds.has('gate_open') && actionIds.has('gate_close') && !gateHoldOpenActive;
+    const hasHoldClose = gateHoldOpenActive && actionIds.has('gate_hold_open') && actionIds.has('gate_close');
     if (hasLightsToggle) addActionButton({id:'external_lights_on'}, {isLights:true});
     if (hasGateToggle) addActionButton({id:'gate_toggle'}, {isGate:true});
+    if (hasHoldClose) addActionButton({id:'gate_close'}, {isHoldClose:true});
     const customIds = new Set(available.map(item => item?.toggle_id).filter(Boolean));
     for (const toggleId of customIds) {
       const onItem = available.find(item => item?.id === `custom_${toggleId}_on`);
@@ -344,10 +360,10 @@
     }
     for (const item of available) {
       if (hasLightsToggle && ['external_lights_on', 'external_lights_off'].includes(item?.id)) continue;
-      if (actionIds.has('gate_hold_open') && ['gate_open', 'gate_close'].includes(item?.id)) continue;
+      if (hasHoldClose && ['gate_open', 'gate_close', 'gate_hold_open'].includes(item?.id)) continue;
       if (hasGateToggle && ['gate_open', 'gate_close'].includes(item?.id)) continue;
       if (item?.toggle_id) continue;
-      if (item?.id === 'gate_close') continue;
+      if (item?.id === 'gate_close' && (hasGateToggle || hasHoldClose)) continue;
       addActionButton(item);
     }
     updateGateButton();
