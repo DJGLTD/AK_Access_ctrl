@@ -162,12 +162,19 @@ def sanitize_guest_action_config(value: Any) -> Optional[Dict[str, str]]:
     custom_parts = custom_toggle_action_parts(action)
     if action not in ALLOWED_GUEST_ACTIONS and not custom_parts:
         return None
+    state_entity = str(value.get("state_entity") or "").strip().lower()
+    active_state = str(value.get("active_state") or "on").strip().lower()
+    if state_entity and not re.fullmatch(r"[a-z_]+\.[a-z0-9_]+", state_entity):
+        return None
+    state_config = {"state_entity": state_entity, "active_state": active_state} if state_entity else {}
+    if state_entity and (not active_state or len(active_state) > 32 or not re.fullmatch(r"[a-z0-9_ -]+", active_state)):
+        return None
     mode = str(value.get("mode") or "service").strip().lower()
     if mode == "akuvox" and action in {"gate_open", "pedestrian_open"}:
         entry_id = str(value.get("entry_id") or "").strip()
         relay = str(value.get("relay") or "").strip()
         if entry_id and relay in {"1", "2"}:
-            return {"action": action, "mode": mode, "entry_id": entry_id, "relay": relay}
+            return {"action": action, "mode": mode, "entry_id": entry_id, "relay": relay, **state_config}
         return None
     if mode != "service":
         return None
@@ -208,7 +215,7 @@ def sanitize_guest_action_config(value: Any) -> Optional[Dict[str, str]]:
         return None
     if domain != "automation" and entity_id.split(".", 1)[0] != domain:
         return None
-    return {"action": action, "mode": mode, "service": service, "entity_id": entity_id, "entry_id": entry_id}
+    return {"action": action, "mode": mode, "service": service, "entity_id": entity_id, "entry_id": entry_id, **state_config}
 
 
 def _flatten_json(value: Any) -> Iterable[tuple[str, Any]]:

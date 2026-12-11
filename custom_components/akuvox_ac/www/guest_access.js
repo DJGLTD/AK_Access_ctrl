@@ -7,6 +7,7 @@
   const pageTitle = document.getElementById('guestPageTitle');
   const greeting = document.getElementById('guestGreeting');
   const accessWindowStatus = document.getElementById('accessWindowStatus');
+  const gateSafetyWarning = document.getElementById('gateSafetyWarning');
   const sessionUrl = '/api/akuvox_ac/guest/session';
   const actionUrl = '/api/akuvox_ac/guest/action';
   const actionButtonLabels = {
@@ -80,6 +81,7 @@
     message.hidden = true;
     accessWindowStatus.hidden = true;
     if (devicePending) devicePending.hidden = true;
+    applyGateSafetyWarning(false);
     controls.replaceChildren();
     controls.hidden = true;
     accessDenied.hidden = false;
@@ -91,6 +93,7 @@
     message.hidden = true;
     accessDenied.hidden = true;
     accessWindowStatus.hidden = true;
+    applyGateSafetyWarning(false);
     controls.replaceChildren();
     controls.hidden = true;
     if (devicePending) {
@@ -129,6 +132,7 @@
       renderedActionIds = '';
       nextAccessAt = String(accessWindow.next_access_at || '');
       accessWindowStatus.hidden = false;
+      applyGateSafetyWarning(false);
       updateAccessCountdown();
       if (!accessWindowTimer) accessWindowTimer = window.setInterval(updateAccessCountdown, 1000);
       return;
@@ -231,9 +235,14 @@
     if (result?.custom_toggle_states && typeof result.custom_toggle_states === 'object') {
       customToggleStates = {...customToggleStates, ...result.custom_toggle_states};
     }
+    applyGateSafetyWarning(result?.gate_safety_blocked === true);
     updateGateButton();
     updateLightsButton();
     controls.querySelectorAll('[data-custom-toggle]').forEach(button => updateCustomToggleButton(button, button.dataset.customToggle, button.dataset.customLabel));
+  }
+
+  function applyGateSafetyWarning(blocked) {
+    if (gateSafetyWarning) gateSafetyWarning.hidden = !blocked;
   }
 
   async function refreshStates() {

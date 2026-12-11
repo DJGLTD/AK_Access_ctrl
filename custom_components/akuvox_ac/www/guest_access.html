@@ -13,6 +13,7 @@
     h1{font-size:1.5rem;margin:0 0 .4rem}.muted{color:#a9bed4}.controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75rem;margin-top:1.25rem}.controls[hidden]{display:none}
     .access-window-status{margin-top:1rem;padding:.9rem 1rem;border:1px solid #3d88c7;border-radius:.7rem;background:#102a45;color:#eef5ff;font-weight:650;line-height:1.45}.access-window-status[hidden]{display:none}
     .location-note{margin:.4rem 0 0;font-size:.78rem;line-height:1.35}
+    .gate-safety-warning{margin-top:.85rem;padding:.8rem 1rem;border:1px solid #d3a52b;border-radius:.7rem;background:#3a3016;color:#ffe08a;font-weight:700;line-height:1.4}.gate-safety-warning[hidden]{display:none}
     button{width:100%;min-height:156px;font:inherit;color:#eef5ff;background:linear-gradient(145deg,#153f75,#0d2850);border:1px solid #3d88c7;border-radius:.75rem;padding:.9rem;text-align:center;cursor:pointer;box-shadow:0 12px 30px #0003;transition:background .15s,border-color .15s,transform .15s}
     button .icon{display:grid;place-items:center;width:45px;height:45px;margin:0 auto .65rem;border-radius:50%;color:#dcecff;background:linear-gradient(145deg,#153f75,#0d2850);font-size:1.3rem}
     button .title{display:block;font-size:.98rem;font-weight:700}button small{display:block;margin-top:.25rem;color:#a9bed4;line-height:1.3}
@@ -34,6 +35,7 @@
     <p class="muted location-note">Your browser may ask to share your location when you tap a control. The action continues if you decline; event logs keep rounded distance and accuracy, not precise coordinates.</p>
     <div id="accessWindowStatus" class="access-window-status" role="status" aria-live="polite" hidden></div>
     <div id="controls" class="controls" aria-live="polite"></div>
+    <div id="gateSafetyWarning" class="gate-safety-warning" role="status" aria-live="polite" hidden>Gate Safeties are blocked. The gate may not close until the beam is clear.</div>
     <div id="devicePending" class="access-denied" role="status" hidden>This browser is waiting for an administrator to approve it.</div>
     <div id="message" class="action-toast" role="status" aria-live="polite" hidden><span id="messageText"></span><button id="messageClose" class="toast-close" type="button" aria-label="Close message">×</button></div>
     <div id="accessDenied" class="access-denied" role="alert" hidden>Access denied</div>
