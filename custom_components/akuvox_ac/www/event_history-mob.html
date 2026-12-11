@@ -737,6 +737,11 @@ function getEventTitle(evt){
   const category = String(evt?._category || '').toLowerCase();
   const deviceName = resolveDeviceName(evt, evt?._device);
   const typeLabel = getEventTypeLabel(evt);
+  const guestPageType = String(typeLabel || '').toLowerCase();
+  if (String(evt?.AccessMethod || evt?.access_method || '').toLowerCase() === 'guest link' && guestPageType.includes('guest page opened')) {
+    const guestName = String(evt?.UserName || evt?.user_name || evt?.User || evt?.user || evt?.Name || 'Guest').trim();
+    return `${guestName} - ${guestPageType.includes('early') ? 'Guest page opened early' : 'Guest page opened'}`;
+  }
   if (isHomeAssistantOpenEvent(evt, typeLabel)) {
     return `${deviceName} - Opened with Home Assistant by ${getHomeAssistantOpenActor(evt)}`;
   }

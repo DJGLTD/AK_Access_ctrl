@@ -8562,7 +8562,7 @@ async def _record_guest_page_view(
     bucket = root.get(entry_id) if entry_id else None
     coord = bucket.get("coordinator") if isinstance(bucket, dict) else None
     now = dt_util.now().replace(microsecond=0)
-    title = f"{user_name} opened guest access page" + (" early" if early else "")
+    title = f"{user_name} - Guest page opened" + (" early" if early else "")
     device_name = _best_name(coord, bucket) if coord else str((bucket or {}).get("device_name") or "Guest access")
     event = {
         "_source": "guest_page",
