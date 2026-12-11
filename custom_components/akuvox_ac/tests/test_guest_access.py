@@ -398,6 +398,23 @@ def test_guest_gate_safety_warning_requires_blocked_beam_and_inactive_opening_re
     assert http_module._guest_gate_safety_blocked(hass_with_states(**unknown_beam), settings) is False
 
 
+def test_guest_hold_open_active_reads_configured_state_or_default_relay():
+    settings = SimpleNamespace(data={"guest_actions": {
+        "gate_hold_open": {"state_entity": "switch.hold_gate_open", "active_state": "on"},
+    }})
+    for raw, expected in (("on", True), ("off", False), ("unavailable", False)):
+        hass = SimpleNamespace(states=SimpleNamespace(
+            get=lambda _entity, value=raw: SimpleNamespace(state=value)
+        ))
+        assert http_module._guest_gate_hold_open_active(hass, settings) is expected
+
+    default_settings = SimpleNamespace(data={"guest_actions": {"gate_hold_open": {}}})
+    default_hass = SimpleNamespace(states=SimpleNamespace(
+        get=lambda entity: SimpleNamespace(state="on" if entity == "switch.hold_gate_open" else "unavailable")
+    ))
+    assert http_module._guest_gate_hold_open_active(default_hass, default_settings) is True
+
+
 def test_guest_action_response_includes_gate_safety_warning_state():
     settings = SimpleNamespace(data={"guest_actions": {
         "gate_close": {"action": "gate_close", "mode": "service", "service": "script.turn_on", "entity_id": "script.close_gate"},
@@ -416,6 +433,19 @@ def test_guest_action_response_includes_gate_safety_warning_state():
     )
 
     assert response["gate_safety_blocked"] is True
+    assert response["gate_hold_open_active"] is False
+
+    held_settings = SimpleNamespace(data={"guest_actions": {
+        "gate_hold_open": {"state_entity": "switch.hold_gate_open", "active_state": "on"},
+    }})
+    held_states = dict(states, **{"switch.hold_gate_open": "on"})
+    held_hass = SimpleNamespace(states=SimpleNamespace(
+        get=lambda entity_id: SimpleNamespace(state=held_states.get(entity_id, "unavailable"))
+    ))
+    held_response = http_module._guest_action_response(
+        {"gate_hold_open", "gate_close"}, hass=held_hass, settings=held_settings
+    )
+    assert held_response["gate_hold_open_active"] is True
 
 
 def test_guest_safety_banner_is_rendered_under_guest_controls():
@@ -625,6 +655,7 @@ def test_guest_action_enforces_origin_and_runs_only_granted_action(monkeypatch):
     response = asyncio.run(http_module.AkuvoxGuestAction().post(Request()))
     assert response["args"][0] == {
         "ok": True, "gate_state": None, "gate_safety_blocked": False,
+        "gate_hold_open_active": False,
         "custom_toggle_states": {},
     }
     assert calls[0]["triggered_by_id"] == "HA001"
@@ -881,8 +912,10 @@ def test_guest_and_dashboard_control_pages_are_wired_without_exposing_secrets():
     assert "Pedestrian gate" in guest_js
     assert "Close gate" in guest_js
     assert "hasGateToggle" in guest_js
-    assert "actionIds.has('gate_open') && actionIds.has('gate_close') && !actionIds.has('gate_hold_open')" in guest_js
-    assert "actionIds.has('gate_hold_open') && ['gate_open', 'gate_close'].includes(item?.id)" in guest_js
+    assert "hasHoldClose" in guest_js
+    assert "!gateHoldOpenActive" in guest_js
+    assert "gateHoldOpenActive" in guest_js
+    assert "gate_hold_open_active" in guest_js
     assert "gate_state" in guest_js
     assert "user_hash" in guest_js
     assert 'id="guestGreeting"' in guest_html
