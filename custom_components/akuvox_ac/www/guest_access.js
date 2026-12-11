@@ -4,7 +4,6 @@
   const messageText = document.getElementById('messageText');
   const accessDenied = document.getElementById('accessDenied');
   const devicePending = document.getElementById('devicePending');
-  const shareLocation = document.getElementById('shareLocation');
   const pageTitle = document.getElementById('guestPageTitle');
   const greeting = document.getElementById('guestGreeting');
   const accessWindowStatus = document.getElementById('accessWindowStatus');
@@ -54,7 +53,7 @@
   }
 
   function requestedLocation() {
-    if (!shareLocation?.checked || !navigator.geolocation) return Promise.resolve(null);
+    if (!navigator.geolocation) return Promise.resolve(null);
     return new Promise(resolve => navigator.geolocation.getCurrentPosition(
       position => resolve({
         latitude: position.coords.latitude,
@@ -81,7 +80,6 @@
     message.hidden = true;
     accessWindowStatus.hidden = true;
     if (devicePending) devicePending.hidden = true;
-    if (shareLocation?.closest('.location-consent')) shareLocation.closest('.location-consent').hidden = true;
     controls.replaceChildren();
     controls.hidden = true;
     accessDenied.hidden = false;
@@ -95,7 +93,6 @@
     accessWindowStatus.hidden = true;
     controls.replaceChildren();
     controls.hidden = true;
-    if (shareLocation?.closest('.location-consent')) shareLocation.closest('.location-consent').hidden = true;
     if (devicePending) {
       devicePending.textContent = text;
       devicePending.hidden = false;
@@ -132,7 +129,6 @@
       renderedActionIds = '';
       nextAccessAt = String(accessWindow.next_access_at || '');
       accessWindowStatus.hidden = false;
-      if (shareLocation?.closest('.location-consent')) shareLocation.closest('.location-consent').hidden = true;
       updateAccessCountdown();
       if (!accessWindowTimer) accessWindowTimer = window.setInterval(updateAccessCountdown, 1000);
       return;
@@ -141,7 +137,6 @@
     accessWindowTimer = null;
     accessWindowStatus.hidden = true;
     if (devicePending) devicePending.hidden = true;
-    if (shareLocation?.closest('.location-consent')) shareLocation.closest('.location-consent').hidden = false;
     controls.hidden = false;
     accessDenied.hidden = true;
     applyStates(result);
@@ -385,8 +380,8 @@
           if (response.status === 401 && result.error !== 'guest session expired') {
             try { sessionStorage.removeItem('akuvox_guest_link_secret'); } catch (_) {}
           }
-          showAccessDenied(result.error === 'guest link is at its five-device limit'
-            ? 'This guest link has reached its five-device limit. Ask an administrator to remove an old device.'
+          showAccessDenied(result.error === 'guest link is at its three-device limit'
+            ? 'This guest link has reached its three-device limit. Ask an administrator to remove an old device.'
             : 'Access denied');
           return;
         }

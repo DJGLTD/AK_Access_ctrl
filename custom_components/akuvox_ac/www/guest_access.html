@@ -12,7 +12,7 @@
     main{position:relative;width:min(100%,40rem);min-width:0;background:#0d2034;border:1px solid #294764;border-radius:1rem;padding:1.25rem;box-shadow:0 1rem 3rem #0006}
     h1{font-size:1.5rem;margin:0 0 .4rem}.muted{color:#a9bed4}.controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75rem;margin-top:1.25rem}.controls[hidden]{display:none}
     .access-window-status{margin-top:1rem;padding:.9rem 1rem;border:1px solid #3d88c7;border-radius:.7rem;background:#102a45;color:#eef5ff;font-weight:650;line-height:1.45}.access-window-status[hidden]{display:none}
-    .location-consent{display:flex;align-items:flex-start;gap:.7rem;margin-top:1rem;padding:.8rem;border:1px solid #294764;border-radius:.65rem;color:#eef5ff}.location-consent input{width:1.2rem;height:1.2rem;accent-color:#1686ff;margin-top:.1rem}.location-consent small{display:block;color:#a9bed4;line-height:1.4;margin-top:.2rem}.location-consent[hidden]{display:none}
+    .location-note{margin:.4rem 0 0;font-size:.78rem;line-height:1.35}
     button{width:100%;min-height:156px;font:inherit;color:#eef5ff;background:linear-gradient(145deg,#153f75,#0d2850);border:1px solid #3d88c7;border-radius:.75rem;padding:.9rem;text-align:center;cursor:pointer;box-shadow:0 12px 30px #0003;transition:background .15s,border-color .15s,transform .15s}
     button .icon{display:grid;place-items:center;width:45px;height:45px;margin:0 auto .65rem;border-radius:50%;color:#dcecff;background:linear-gradient(145deg,#153f75,#0d2850);font-size:1.3rem}
     button .title{display:block;font-size:.98rem;font-weight:700}button small{display:block;margin-top:.25rem;color:#a9bed4;line-height:1.3}
@@ -31,7 +31,7 @@
   <main>
     <h1 id="guestPageTitle">Guest access</h1>
     <p id="guestGreeting" class="muted">Good morning</p>
-    <label class="location-consent"><input id="shareLocation" type="checkbox"><span><strong>Share my location with actions (optional)</strong><small>Location is optional and requested only after you tap a control. Event logs store rounded distance and accuracy, not your coordinates.</small></span></label>
+    <p class="muted location-note">Your browser may ask to share your location when you tap a control. The action continues if you decline; event logs keep rounded distance and accuracy, not precise coordinates.</p>
     <div id="accessWindowStatus" class="access-window-status" role="status" aria-live="polite" hidden></div>
     <div id="controls" class="controls" aria-live="polite"></div>
     <div id="devicePending" class="access-denied" role="status" hidden>This browser is waiting for an administrator to approve it.</div>

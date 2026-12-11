@@ -8118,7 +8118,7 @@ def _guest_settings(root: Dict[str, Any]) -> Optional[Any]:
     return settings
 
 
-GUEST_DEVICE_LIMIT = 5
+GUEST_DEVICE_LIMIT = 3
 
 
 def _normalize_guest_device_metadata(value: Any) -> Dict[str, str]:
@@ -9253,7 +9253,7 @@ class AkuvoxGuestSession(HomeAssistantView):
         if registration["status"] == "invalid":
             return web.json_response({"ok": False, "error": "browser storage is required for device registration"}, status=400)
         if registration["status"] == "limit":
-            return web.json_response({"ok": False, "error": "guest link is at its five-device limit", "device_status": "limit"}, status=403)
+            return web.json_response({"ok": False, "error": "guest link is at its three-device limit", "device_status": "limit"}, status=403)
         device_record = registration["record"]
         device_for_log = {"id": registration["id"], **device_record}
         if registration["status"] != "approved":
