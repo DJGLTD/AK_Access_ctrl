@@ -4169,7 +4169,12 @@ class AkuvoxDashboardView(HomeAssistantView):
             raise web.HTTPNotFound()
 
         hass: HomeAssistant = request.app["hass"]
-        if target == "guest_settings" and not _request_can_manage_dashboard_access(request, hass):
+        # The settings page is only a static shell. Its data and every mutation
+        # are protected by AkuvoxGuestAdmin using the admin dashboard session.
+        # The shell is loaded in an HA iframe whose asset request may not carry
+        # the HA user object, so gating the HTML request here breaks admins.
+        settings_user = _request_hass_user(request)
+        if target == "guest_settings" and settings_user is not None and not _request_can_manage_dashboard_access(request, hass):
             target = "unauthorized-mob" if _request_prefers_mobile(request) else "unauthorized"
         if target not in ("unauthorized", "unauthorized-mob") and _request_hass_user(request) is not None:
             if not _request_can_access_dashboard(hass, request):
@@ -8154,6 +8159,11 @@ def _register_guest_device(
     token = device_secret if isinstance(device_secret, str) else ""
     if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token):
         return {"status": "invalid"}
+    # Before device approval existed, links were bearer credentials. Preserve
+    # that behavior for a pre-existing link's first browser, then require
+    # approval for every additional browser. Newly created links start with an
+    # explicit empty registry and therefore require approval from first use.
+    legacy_link = "devices" not in guest
     devices = guest.get("devices")
     if not isinstance(devices, dict):
         devices = {}
@@ -8162,17 +8172,27 @@ def _register_guest_device(
     record = devices.get(device_id)
     if isinstance(record, dict):
         record["last_seen"] = now.isoformat()
-        return {"status": "approved" if record.get("approved") is True else "pending", "id": device_id, "record": record}
+        return {
+            "status": "approved" if record.get("approved") is True else "pending",
+            "id": device_id,
+            "record": record,
+            "created": False,
+        }
     if len(devices) >= GUEST_DEVICE_LIMIT:
         return {"status": "limit"}
     record = {
         **_normalize_guest_device_metadata(metadata),
-        "approved": False,
+        "approved": legacy_link,
         "first_seen": now.isoformat(),
         "last_seen": now.isoformat(),
     }
     devices[device_id] = record
-    return {"status": "pending", "id": device_id, "record": record}
+    return {
+        "status": "approved" if legacy_link else "pending",
+        "id": device_id,
+        "record": record,
+        "created": True,
+    }
 
 
 def _guest_location_event_fields(location: Any, settings: Any) -> Dict[str, Any]:
@@ -9248,6 +9268,10 @@ class AkuvoxGuestSession(HomeAssistantView):
                 "error": "This browser is waiting for an administrator to approve it.",
                 "device_status": "pending",
             }, status=202)
+        if registration.get("created"):
+            # Persist the first-browser compatibility migration so subsequent
+            # browsers on an older link correctly require admin approval.
+            await _save_guest_settings(settings)
         raw_session = new_guest_secret()
         session_hash = hash_guest_secret(raw_session)
         sessions = _guest_session_store(root)

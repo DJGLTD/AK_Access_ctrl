@@ -7,7 +7,8 @@ from custom_components.akuvox_ac.guest_access import hash_guest_secret
 
 
 def test_guest_device_is_pending_admin_approval_and_secret_is_only_stored_as_hash():
-    guest = {}
+    # A new link starts with an explicit empty registry, so first use is pending.
+    guest = {"devices": {}}
     device_secret = "browser-key-" + "x" * 40
 
     result = http_module._register_guest_device(
@@ -22,6 +23,34 @@ def test_guest_device_is_pending_admin_approval_and_secret_is_only_stored_as_has
     assert saved["approved"] is False
     assert saved["platform"] == "iOS"
     assert device_secret not in str(guest)
+
+
+def test_pre_device_approval_guest_link_keeps_first_browser_working():
+    guest = {"enabled": True, "secret_hash": "legacy-link"}
+    device_secret = "browser-key-" + "y" * 40
+
+    result = http_module._register_guest_device(
+        guest,
+        device_secret,
+        {"user_agent": "iPhone Safari", "platform": "iOS"},
+        datetime(2026, 12, 11, 12, tzinfo=timezone.utc),
+    )
+
+    assert result["status"] == "approved"
+    assert result["record"]["approved"] is True
+    assert len(guest["devices"]) == 1
+
+
+def test_desktop_settings_system_users_and_diagnostics_use_compact_adaptive_grids():
+    from pathlib import Path
+
+    html = (Path(http_module.STATIC_ROOT) / "settings.html").read_text(encoding="utf-8")
+
+    assert "#systemSettings .settings-grid > .card:last-child{grid-column:span 1" in html
+    assert "#userSettings{max-width:76rem" in html
+    assert "#diagnosticsSettings{max-width:58rem" in html
+    assert "#alertsContainer{max-height:min(65vh,48rem);overflow:auto" in html
+    assert "@media (max-width: 1100px)" in html
 
 
 def test_guest_device_registration_caps_all_pending_and_approved_devices_at_five():
