@@ -333,7 +333,7 @@
     const actionIds = new Set(available.map(item => item?.id));
     customToggleStates = initialCustomToggleStates && typeof initialCustomToggleStates === 'object' ? initialCustomToggleStates : {};
     const hasLightsToggle = actionIds.has('external_lights_on') && actionIds.has('external_lights_off');
-    const hasGateToggle = actionIds.has('gate_open') && actionIds.has('gate_close');
+    const hasGateToggle = actionIds.has('gate_open') && actionIds.has('gate_close') && !actionIds.has('gate_hold_open');
     if (hasLightsToggle) addActionButton({id:'external_lights_on'}, {isLights:true});
     if (hasGateToggle) addActionButton({id:'gate_toggle'}, {isGate:true});
     const customIds = new Set(available.map(item => item?.toggle_id).filter(Boolean));
@@ -344,6 +344,7 @@
     }
     for (const item of available) {
       if (hasLightsToggle && ['external_lights_on', 'external_lights_off'].includes(item?.id)) continue;
+      if (actionIds.has('gate_hold_open') && ['gate_open', 'gate_close'].includes(item?.id)) continue;
       if (hasGateToggle && ['gate_open', 'gate_close'].includes(item?.id)) continue;
       if (item?.toggle_id) continue;
       if (item?.id === 'gate_close') continue;
