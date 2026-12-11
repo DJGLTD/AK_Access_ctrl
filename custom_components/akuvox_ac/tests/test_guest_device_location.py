@@ -1,6 +1,9 @@
 from datetime import datetime, timezone
+import asyncio
+from types import SimpleNamespace
 
 from custom_components.akuvox_ac import http as http_module
+from custom_components.akuvox_ac.guest_access import hash_guest_secret
 
 
 def test_guest_device_is_pending_admin_approval_and_secret_is_only_stored_as_hash():
@@ -96,3 +99,131 @@ def test_guest_settings_expose_device_controls_and_optional_location_consent():
     assert "Remove device" in html
     assert 'id="shareLocation"' in guest_page
     assert "Location is optional" in guest_page
+
+
+def test_guest_device_must_be_approved_before_session_and_revocation_ends_session(monkeypatch):
+    user_key, link_secret, device_secret = "U" * 43, "S" * 43, "D" * 43
+    device_id = hash_guest_secret(device_secret)
+    events = []
+    saves = []
+
+    class Coordinator:
+        device_name = "Gate"
+
+        async def async_handle_manual_event(self, event):
+            events.append(dict(event))
+
+    profile = {"name": "Debs", "status": "active", "schedule_name": "24/7 Access"}
+    users = SimpleNamespace(get=lambda *_args, **_kwargs: profile)
+    settings = SimpleNamespace(data={
+        "guest_users": {"HA001": {
+            "enabled": True,
+            "user_hash": hash_guest_secret(user_key),
+            "secret_hash": hash_guest_secret(link_secret),
+            "actions": ["gate_open"],
+            "devices": {},
+        }},
+        "guest_actions": {"gate_open": {
+            "action": "gate_open", "mode": "service", "service": "switch.turn_on",
+            "entity_id": "switch.gate", "entry_id": "gate-entry",
+        }},
+        "guest_ip_lockouts": {},
+    }, async_save=lambda: _save(saves))
+    root = {
+        "settings_store": settings,
+        "users_store": users,
+        "access_history": http_module.AccessHistory(),
+        "gate-entry": {"coordinator": Coordinator(), "device_name": "Gate"},
+    }
+    hass = SimpleNamespace(data={"akuvox_ac": root})
+
+    async def json_response(payload, status=200, **_kwargs):
+        return payload, status
+
+    class Response:
+        def __init__(self, payload, status=200):
+            self.payload, self.status, self.headers = payload, status, {}
+
+        def set_cookie(self, _name, value, **_kwargs):
+            self.cookie = value
+
+    monkeypatch.setattr(http_module.web, "json_response", lambda payload, status=200, **_kwargs: Response(payload, status))
+    monkeypatch.setattr(http_module, "_request_can_manage_dashboard_access", lambda *_args: True)
+    monkeypatch.setattr(http_module, "get_url", lambda *_args, **_kwargs: "https://ha.example.test")
+
+    class SessionRequest:
+        app = {"hass": hass}
+        secure = True
+        remote = "192.0.2.90"
+
+        async def json(self):
+            return {
+                "user_hash": user_key,
+                "secret": link_secret,
+                "device_id": device_secret,
+                "device_metadata": {"user_agent": "iPhone Safari", "platform": "iOS", "language": "en-GB"},
+            }
+
+    pending = asyncio.run(http_module.AkuvoxGuestSession().post(SessionRequest()))
+    assert pending.status == 202
+    assert pending.payload["device_status"] == "pending"
+    assert settings.data["guest_users"]["HA001"]["devices"][device_id]["approved"] is False
+    assert events[0]["GuestDevice"] == "iPhone browser"
+    assert events[0]["GuestBrowserPlatform"] == "iOS"
+
+    class AdminRequest:
+        app = {"hass": hass}
+        headers = {}
+
+        def __init__(self, operation):
+            self.operation = operation
+
+        async def json(self):
+            return {"operation": self.operation, "user_id": "HA001", "device_id": device_id}
+
+    approved = asyncio.run(http_module.AkuvoxGuestAdmin().post(AdminRequest("approve_device")))
+    assert approved.payload == {"ok": True}
+    accepted = asyncio.run(http_module.AkuvoxGuestSession().post(SessionRequest()))
+    assert accepted.status == 200
+    assert accepted.payload["actions"][0]["id"] == "gate_open"
+
+    session_hash = hash_guest_secret(accepted.cookie)
+    assert session_hash in root["guest_sessions"]
+    revoked = asyncio.run(http_module.AkuvoxGuestAdmin().post(AdminRequest("revoke_device")))
+    assert revoked.payload == {"ok": True}
+    assert session_hash not in root["guest_sessions"]
+
+
+async def _save(calls):
+    calls.append(True)
+
+
+def test_guest_location_settings_validate_coordinates_and_radius(monkeypatch):
+    settings = SimpleNamespace(data={"guest_users": {}, "guest_actions": {}, "anpr_cameras": {}}, async_save=lambda: asyncio.sleep(0))
+    users = SimpleNamespace(get=lambda *_args, **_kwargs: {"name": "Debs"})
+    hass = SimpleNamespace(data={"akuvox_ac": {"settings_store": settings, "users_store": users}})
+    monkeypatch.setattr(http_module, "_request_can_manage_dashboard_access", lambda *_args: True)
+    monkeypatch.setattr(http_module.web, "json_response", lambda payload, status=200, **_kwargs: (payload, status))
+
+    class Request:
+        app = {"hass": hass}
+        headers = {}
+
+        def __init__(self, payload):
+            self.payload = payload
+
+        async def json(self):
+            return self.payload
+
+    invalid, invalid_status = asyncio.run(http_module.AkuvoxGuestAdmin().post(Request({
+        "operation": "set_guest_location_settings", "latitude": "91", "longitude": "-0.1", "radius_m": 100,
+    })))
+    assert invalid_status == 400
+    assert "guest_property_latitude" not in settings.data
+
+    valid, valid_status = asyncio.run(http_module.AkuvoxGuestAdmin().post(Request({
+        "operation": "set_guest_location_settings", "latitude": "51.5", "longitude": "-0.1", "radius_m": 250,
+    })))
+    assert valid_status == 200
+    assert valid == {"ok": True}
+    assert settings.data["guest_geofence_radius_m"] == 250

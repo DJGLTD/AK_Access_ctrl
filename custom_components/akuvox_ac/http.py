@@ -5,6 +5,7 @@ import hashlib
 import inspect
 import json
 import logging
+import math
 import platform
 import re
 import secrets
@@ -3039,6 +3040,7 @@ async def async_open_gate(
     triggered_by_id: str = "",
     triggered_by_name: str = "",
     event_label: str = "",
+    event_metadata: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Trigger a configured Akuvox door relay and publish a local access event."""
 
@@ -3145,6 +3147,8 @@ async def async_open_gate(
         event["LinkedUserID"] = linked_user_id
         if linked_name:
             event["LinkedUserName"] = linked_name
+    if isinstance(event_metadata, dict):
+        event.update(event_metadata)
 
     _ingest_history_event(hass, event)
     try:
@@ -5923,6 +5927,7 @@ class AkuvoxUISettings(HomeAssistantView):
         guest_configuration = {
             "users": {}, "actions": {}, "custom_toggles": [], "cameras": [], "gate_state_entity": "",
             "page_title": "Guest access", "active_ip_lockouts": 0,
+            "property_latitude": "", "property_longitude": "", "geofence_radius_m": 100,
         }
         if guest_settings:
             guest_configuration["gate_state_entity"] = str(
@@ -5931,6 +5936,17 @@ class AkuvoxUISettings(HomeAssistantView):
             guest_configuration["page_title"] = str(
                 guest_settings.data.get("guest_page_title") or "Guest access"
             )
+            guest_configuration["property_latitude"] = str(
+                guest_settings.data.get("guest_property_latitude") or ""
+            )
+            guest_configuration["property_longitude"] = str(
+                guest_settings.data.get("guest_property_longitude") or ""
+            )
+            try:
+                radius = int(guest_settings.data.get("guest_geofence_radius_m") or 100)
+                guest_configuration["geofence_radius_m"] = radius if 25 <= radius <= 5000 else 100
+            except (TypeError, ValueError, OverflowError):
+                guest_configuration["geofence_radius_m"] = 100
             lockouts = guest_settings.data.get("guest_ip_lockouts")
             now = time.time()
             if isinstance(lockouts, dict):
@@ -5943,6 +5959,20 @@ class AkuvoxUISettings(HomeAssistantView):
                     "enabled": bool(value.get("enabled")),
                     "has_link": bool(value.get("secret_hash")),
                     "actions": sorted(normalize_guest_grants(value.get("actions"))),
+                    "devices": [
+                        {
+                            "id": str(device_id),
+                            "approved": bool(device.get("approved")),
+                            "label": str(device.get("label") or "Browser")[:80],
+                            "user_agent": str(device.get("user_agent") or "")[:512],
+                            "platform": str(device.get("platform") or "")[:80],
+                            "language": str(device.get("language") or "")[:35],
+                            "first_seen": str(device.get("first_seen") or ""),
+                            "last_seen": str(device.get("last_seen") or ""),
+                        }
+                        for device_id, device in (value.get("devices") or {}).items()
+                        if isinstance(device, dict)
+                    ] if isinstance(value.get("devices", {}), dict) else [],
                 }
                 for user_id, value in guest_settings.data["guest_users"].items()
                 if isinstance(value, dict)
@@ -8083,6 +8113,133 @@ def _guest_settings(root: Dict[str, Any]) -> Optional[Any]:
     return settings
 
 
+GUEST_DEVICE_LIMIT = 5
+
+
+def _normalize_guest_device_metadata(value: Any) -> Dict[str, str]:
+    """Keep only bounded, non-secret browser details useful for auditing."""
+    source = value if isinstance(value, dict) else {}
+    user_agent_value = source.get("user_agent")
+    platform_value = source.get("platform")
+    language_value = source.get("language")
+    user_agent = re.sub(r"[\x00-\x1f\x7f]", "", user_agent_value[:512]) if isinstance(user_agent_value, str) else ""
+    platform_name = re.sub(r"[\x00-\x1f\x7f]", "", platform_value[:80]) if isinstance(platform_value, str) else ""
+    language = re.sub(r"[^A-Za-z0-9,_-]", "", language_value[:35]) if isinstance(language_value, str) else ""
+    ua_lower = user_agent.lower()
+    if "iphone" in ua_lower:
+        label = "iPhone browser"
+    elif "ipad" in ua_lower:
+        label = "iPad browser"
+    elif "android" in ua_lower:
+        label = "Android browser"
+    elif "mobile" in ua_lower:
+        label = "Mobile browser"
+    else:
+        label = "Browser"
+    return {
+        "label": label,
+        "user_agent": user_agent,
+        "platform": platform_name,
+        "language": language,
+    }
+
+
+def _register_guest_device(
+    guest: Dict[str, Any],
+    device_secret: Any,
+    metadata: Any,
+    now: dt.datetime,
+) -> Dict[str, Any]:
+    """Register a browser as pending until an admin approves it; cap slots at five."""
+    token = device_secret if isinstance(device_secret, str) else ""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token):
+        return {"status": "invalid"}
+    devices = guest.get("devices")
+    if not isinstance(devices, dict):
+        devices = {}
+        guest["devices"] = devices
+    device_id = hash_guest_secret(token)
+    record = devices.get(device_id)
+    if isinstance(record, dict):
+        record["last_seen"] = now.isoformat()
+        return {"status": "approved" if record.get("approved") is True else "pending", "id": device_id, "record": record}
+    if len(devices) >= GUEST_DEVICE_LIMIT:
+        return {"status": "limit"}
+    record = {
+        **_normalize_guest_device_metadata(metadata),
+        "approved": False,
+        "first_seen": now.isoformat(),
+        "last_seen": now.isoformat(),
+    }
+    devices[device_id] = record
+    return {"status": "pending", "id": device_id, "record": record}
+
+
+def _guest_location_event_fields(location: Any, settings: Any) -> Dict[str, Any]:
+    """Return coarse location audit fields; never retain the submitted coordinates."""
+    if not isinstance(location, dict):
+        return {"LocationStatus": "not shared"}
+    try:
+        raw_latitude = location.get("latitude")
+        raw_longitude = location.get("longitude")
+        raw_accuracy = location.get("accuracy")
+        if any(isinstance(value, bool) for value in (raw_latitude, raw_longitude, raw_accuracy)):
+            raise ValueError
+        latitude = float(raw_latitude)
+        longitude = float(raw_longitude)
+        accuracy = float(raw_accuracy)
+        if not all(math.isfinite(value) for value in (latitude, longitude, accuracy)):
+            raise ValueError
+        if not -90 <= latitude <= 90 or not -180 <= longitude <= 180 or not 0 <= accuracy <= 100000:
+            raise ValueError
+    except (TypeError, ValueError, OverflowError):
+        return {"LocationStatus": "unavailable"}
+    fields: Dict[str, Any] = {
+        "LocationStatus": "captured",
+        "LocationSource": "user-shared browser location",
+        "LocationAccuracyM": int(round(accuracy / 10) * 10),
+    }
+    data = getattr(settings, "data", {})
+    try:
+        property_latitude = float(data.get("guest_property_latitude"))
+        property_longitude = float(data.get("guest_property_longitude"))
+        radius = float(data.get("guest_geofence_radius_m", 100))
+        if not all(math.isfinite(value) for value in (property_latitude, property_longitude, radius)):
+            raise ValueError
+        if not -90 <= property_latitude <= 90 or not -180 <= property_longitude <= 180 or not 25 <= radius <= 5000:
+            raise ValueError
+        lat1, lat2 = math.radians(latitude), math.radians(property_latitude)
+        delta_lat = lat2 - lat1
+        delta_lon = math.radians(property_longitude - longitude)
+        haversine = math.sin(delta_lat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(delta_lon / 2) ** 2
+        distance = 6_371_000 * 2 * math.atan2(math.sqrt(haversine), math.sqrt(max(0.0, 1 - haversine)))
+        fields["LocationDistanceM"] = int(round(distance / 25) * 25)
+        fields["LocationRelation"] = (
+            "within property area" if distance + accuracy <= radius
+            else "outside property area" if distance - accuracy > radius
+            else "uncertain near property boundary"
+        )
+    except (TypeError, ValueError, OverflowError):
+        fields["LocationRelation"] = "property location not configured"
+    return fields
+
+
+def _guest_audit_metadata(device: Any, location_fields: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Build bounded event fields from a registered device and coarse location."""
+    fields: Dict[str, Any] = {}
+    if isinstance(device, dict):
+        fields.update({
+            "GuestDevice": str(device.get("label") or "Browser")[:80],
+            "GuestDeviceId": str(device.get("id") or "")[:16],
+            "GuestBrowserUserAgent": str(device.get("user_agent") or "")[:512],
+            "GuestBrowserPlatform": str(device.get("platform") or "")[:80],
+            "GuestBrowserLanguage": str(device.get("language") or "")[:35],
+        })
+    if isinstance(location_fields, dict):
+        fields.update(location_fields)
+    return fields
+
+
 async def _save_guest_settings(settings: Any) -> None:
     save = getattr(settings, "async_save", None)
     if callable(save):
@@ -8139,6 +8296,17 @@ def _invalidate_guest_sessions(root: Dict[str, Any], user_id: str) -> None:
     sessions = _guest_session_store(root)
     for key, session in list(sessions.items()):
         if isinstance(session, dict) and str(session.get("user_id") or "") == user_id:
+            sessions.pop(key, None)
+
+
+def _invalidate_guest_device_sessions(root: Dict[str, Any], user_id: str, device_id: str) -> None:
+    sessions = _guest_session_store(root)
+    for key, session in list(sessions.items()):
+        if (
+            isinstance(session, dict)
+            and str(session.get("user_id") or "") == user_id
+            and str(session.get("device_id") or "") == device_id
+        ):
             sessions.pop(key, None)
 
 
@@ -8328,6 +8496,7 @@ async def _record_guest_page_view(
     user_name: str,
     *,
     early: bool,
+    device: Optional[Dict[str, Any]] = None,
 ) -> None:
     """Record a successful guest-link page visit without generating notifications."""
     entry_id = ""
@@ -8366,6 +8535,7 @@ async def _record_guest_page_view(
         "Name": user_name,
         "TriggeredBy": user_name,
     }
+    event.update(_guest_audit_metadata(device))
     _ingest_history_event(hass, event)
     if coord:
         try:
@@ -8383,6 +8553,7 @@ async def _record_guest_action(
     user_name: str,
     action: str,
     action_label: str = "",
+    event_metadata: Optional[Dict[str, Any]] = None,
 ) -> None:
     bucket = root.get(entry_id) if entry_id else None
     coord = bucket.get("coordinator") if isinstance(bucket, dict) else None
@@ -8420,6 +8591,8 @@ async def _record_guest_action(
         "Name": user_name,
         "TriggeredBy": user_name,
     }
+    if isinstance(event_metadata, dict):
+        event.update(event_metadata)
     _ingest_history_event(hass, event)
     await coord.async_handle_manual_event(dict(event))
 
@@ -8477,6 +8650,7 @@ async def _execute_configured_guest_action(
     user_id: str,
     user_name: str,
     context: Any = None,
+    event_metadata: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     action = config["action"]
     if config["mode"] == "akuvox":
@@ -8484,6 +8658,7 @@ async def _execute_configured_guest_action(
             hass, root, entry_id=config["entry_id"], relay_number=config["relay"],
             triggered_by_id=user_id, triggered_by_name=user_name,
             event_label=f"{user_name} {GUEST_ACTION_LABELS[action]}",
+            event_metadata=event_metadata,
         )
     domain, service_name = config["service"].split(".", 1)
     await hass.services.async_call(
@@ -8500,6 +8675,7 @@ async def _execute_configured_guest_action(
             f"turned {config['label']} {'on' if action.endswith('_on') else 'off'}"
             if custom_toggle_action_parts(action) else ""
         ),
+        event_metadata=event_metadata,
     )
     return {"ok": True, "entry_id": config["entry_id"]}
 
@@ -8621,6 +8797,24 @@ class AkuvoxGuestAdmin(HomeAssistantView):
             return web.json_response({"ok": False, "error": "integration is not ready"}, status=503)
         op = str(payload.get("operation") or "").strip()
         users = settings.data["guest_users"]
+        if op in {"approve_device", "revoke_device"}:
+            user_id = normalize_user_id(payload.get("user_id"))
+            device_id = str(payload.get("device_id") or "").strip().lower()
+            guest = users.get(user_id, {}) if user_id else {}
+            devices = guest.get("devices") if isinstance(guest, dict) else None
+            if not isinstance(devices, dict) or not re.fullmatch(r"[a-f0-9]{64}", device_id):
+                return web.json_response({"ok": False, "error": "Guest device not found."}, status=404)
+            device = devices.get(device_id)
+            if not isinstance(device, dict):
+                return web.json_response({"ok": False, "error": "Guest device not found."}, status=404)
+            if op == "approve_device":
+                device["approved"] = True
+                device["approved_at"] = dt_util.now().isoformat()
+            else:
+                devices.pop(device_id, None)
+                _invalidate_guest_device_sessions(root, user_id, device_id)
+            await _save_guest_settings(settings)
+            return web.json_response({"ok": True})
         if op == "set_custom_toggle":
             toggle_id = str(payload.get("toggle_id") or "").strip().lower()
             label = re.sub(r"\s+", " ", str(payload.get("label") or "").strip())
@@ -8779,6 +8973,7 @@ class AkuvoxGuestAdmin(HomeAssistantView):
                 "secret_hash": hash_guest_secret(secret),
                 "secret": secret,
                 "enabled": True,
+                "devices": {},
             })
             existing["actions"] = sorted(requested_actions)
             users[user_id] = existing
@@ -8810,6 +9005,36 @@ class AkuvoxGuestAdmin(HomeAssistantView):
             if len(title) > 100:
                 return web.json_response({"ok": False, "error": "The guest page title must be 100 characters or fewer."}, status=400)
             settings.data["guest_page_title"] = title or "Guest access"
+            await _save_guest_settings(settings)
+            return web.json_response({"ok": True})
+
+        if op == "set_guest_location_settings":
+            latitude_raw = str(payload.get("latitude") or "").strip()
+            longitude_raw = str(payload.get("longitude") or "").strip()
+            if not latitude_raw and not longitude_raw:
+                settings.data.pop("guest_property_latitude", None)
+                settings.data.pop("guest_property_longitude", None)
+                settings.data.pop("guest_geofence_radius_m", None)
+                await _save_guest_settings(settings)
+                return web.json_response({"ok": True})
+            try:
+                latitude = float(latitude_raw)
+                longitude = float(longitude_raw)
+                radius = int(payload.get("radius_m", 100))
+                if (
+                    not math.isfinite(latitude) or not math.isfinite(longitude)
+                    or not -90 <= latitude <= 90 or not -180 <= longitude <= 180
+                    or not 25 <= radius <= 5000
+                ):
+                    raise ValueError
+            except (TypeError, ValueError, OverflowError):
+                return web.json_response(
+                    {"ok": False, "error": "Enter valid coordinates and a radius from 25 to 5000 metres."},
+                    status=400,
+                )
+            settings.data["guest_property_latitude"] = latitude
+            settings.data["guest_property_longitude"] = longitude
+            settings.data["guest_geofence_radius_m"] = radius
             await _save_guest_settings(settings)
             return web.json_response({"ok": True})
 
@@ -8901,6 +9126,10 @@ class AkuvoxGuestSession(HomeAssistantView):
         current_user = settings.data["guest_users"].get(str(session.get("user_id") or ""), {})
         if not isinstance(current_user, dict) or not current_user.get("enabled"):
             return web.json_response({"ok": False, "error": "guest link revoked"}, status=401)
+        device_id = str(session.get("device_id") or "")
+        device_record = current_user.get("devices", {}).get(device_id) if isinstance(current_user.get("devices"), dict) else None
+        if not isinstance(device_record, dict) or device_record.get("approved") is not True:
+            return web.json_response({"ok": False, "error": "device approval required"}, status=401)
         grants &= normalize_guest_grants(current_user.get("actions"))
         grants = {item for item in grants if item in settings.data["guest_actions"]}
         user_id = str(session.get("user_id") or "")
@@ -8918,6 +9147,7 @@ class AkuvoxGuestSession(HomeAssistantView):
             await _record_guest_page_view(
                 hass, root, settings, grants, user_id,
                 str(profile.get("name") or user_id), early=not access_window["active"],
+                device={"id": device_id, **device_record},
             )
         response.headers["Cache-Control"] = "no-store"
         response.headers["Referrer-Policy"] = "no-referrer"
@@ -8926,6 +9156,9 @@ class AkuvoxGuestSession(HomeAssistantView):
     async def post(self, request: web.Request):
         if not request.secure:
             return web.json_response({"ok": False, "error": "guest access requires HTTPS"}, status=403)
+        content_length = getattr(request, "content_length", None)
+        if content_length is not None and content_length > 4096:
+            return web.json_response({"ok": False, "error": "guest request is too large"}, status=413)
         hass: HomeAssistant = request.app["hass"]
         root = hass.data.setdefault(DOMAIN, {})
         settings = _guest_settings(root)
@@ -8959,6 +9192,8 @@ class AkuvoxGuestSession(HomeAssistantView):
             payload = {}
         secret = str(payload.get("secret") or "") if isinstance(payload, dict) else ""
         user_key = str(payload.get("user_hash") or "") if isinstance(payload, dict) else ""
+        device_secret = payload.get("device_id") if isinstance(payload, dict) else ""
+        device_metadata = payload.get("device_metadata") if isinstance(payload, dict) else None
         if not secret or len(secret) > 128 or len(user_key) > 128:
             if not await _record_guest_link_failure(settings, ip_key, now):
                 return web.json_response({"ok": False, "error": "guest access is temporarily unavailable"}, status=503)
@@ -8994,6 +9229,25 @@ class AkuvoxGuestSession(HomeAssistantView):
         access_window = _guest_access_window(profile, root)
         if not access_window["active"] and not access_window["next_access_at"]:
             return web.json_response({"ok": False, "error": "user access is not currently available"}, status=403)
+        registration = _register_guest_device(guest, device_secret, device_metadata, dt_util.now())
+        if registration["status"] == "invalid":
+            return web.json_response({"ok": False, "error": "browser storage is required for device registration"}, status=400)
+        if registration["status"] == "limit":
+            return web.json_response({"ok": False, "error": "guest link is at its five-device limit", "device_status": "limit"}, status=403)
+        device_record = registration["record"]
+        device_for_log = {"id": registration["id"], **device_record}
+        if registration["status"] != "approved":
+            await _save_guest_settings(settings)
+            await _record_guest_page_view(
+                hass, root, settings, grants, user_id,
+                str(profile.get("name") or user_id), early=not access_window["active"],
+                device=device_for_log,
+            )
+            return web.json_response({
+                "ok": False,
+                "error": "This browser is waiting for an administrator to approve it.",
+                "device_status": "pending",
+            }, status=202)
         raw_session = new_guest_secret()
         session_hash = hash_guest_secret(raw_session)
         sessions = _guest_session_store(root)
@@ -9005,6 +9259,7 @@ class AkuvoxGuestSession(HomeAssistantView):
             return web.json_response({"ok": False, "error": "too many active sessions"}, status=503)
         sessions[session_hash] = {
             "user_id": user_id,
+            "device_id": registration["id"],
             "expires_at": now + _guest_session_ttl(access_window, now),
             "actions": sorted(grants),
             "last_actions": [],
@@ -9012,7 +9267,8 @@ class AkuvoxGuestSession(HomeAssistantView):
         root["guest_sessions"] = sessions
         user_name = str(profile.get("name") or user_id)
         await _record_guest_page_view(
-            hass, root, settings, grants, user_id, user_name, early=not access_window["active"]
+            hass, root, settings, grants, user_id, user_name, early=not access_window["active"],
+            device=device_for_log,
         )
         response = web.json_response(_guest_action_response(
             grants, hass=hass, settings=settings,
@@ -9043,6 +9299,9 @@ class AkuvoxGuestAction(HomeAssistantView):
     async def post(self, request: web.Request):
         if not request.secure or request.content_type != "application/json":
             return web.json_response({"ok": False, "error": "secure JSON request required"}, status=403)
+        content_length = getattr(request, "content_length", None)
+        if content_length is not None and content_length > 4096:
+            return web.json_response({"ok": False, "error": "guest action request is too large"}, status=413)
         origin = request.headers.get("Origin", "")
         expected_origin = f"{request.scheme}://{request.host}"
         if origin != expected_origin:
@@ -9065,6 +9324,10 @@ class AkuvoxGuestAction(HomeAssistantView):
         allowed = normalize_guest_grants(session.get("actions"))
         current_guest = settings.data["guest_users"].get(str(session.get("user_id") or ""), {})
         allowed &= normalize_guest_grants(current_guest.get("actions")) if isinstance(current_guest, dict) and current_guest.get("enabled") else set()
+        device_id = str(session.get("device_id") or "")
+        device_record = current_guest.get("devices", {}).get(device_id) if isinstance(current_guest, dict) and isinstance(current_guest.get("devices"), dict) else None
+        if not isinstance(device_record, dict) or device_record.get("approved") is not True:
+            return web.json_response({"ok": False, "error": "device approval required"}, status=401)
         config = sanitize_guest_action_config(settings.data["guest_actions"].get(action))
         if action not in allowed or not config:
             return web.json_response({"ok": False, "error": "action is not permitted"}, status=403)
@@ -9077,6 +9340,10 @@ class AkuvoxGuestAction(HomeAssistantView):
             await _execute_configured_guest_action(
                 hass, root, config=config, user_id=user_id,
                 user_name=user_name, context=request.get("context"),
+                event_metadata=_guest_audit_metadata(
+                    {"id": device_id, **device_record},
+                    _guest_location_event_fields(payload.get("location"), settings),
+                ),
             )
         except Exception as err:
             _LOGGER.debug("Guest action failed (%s): %s", action, err)

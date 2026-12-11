@@ -63,8 +63,9 @@ def test_guest_action_is_rejected_outside_assigned_schedule(monkeypatch):
     now = datetime(2026, 12, 9, 8, 30, tzinfo=timezone.utc)
     profile = {"name": "Debs", "status": "active", "schedule_name": "Site hours"}
     users = SimpleNamespace(get=lambda *_args, **_kwargs: profile)
+    device_id = hash_guest_secret("D" * 43)
     settings = SimpleNamespace(data={
-        "guest_users": {"HA001": {"enabled": True, "actions": ["gate_open"]}},
+        "guest_users": {"HA001": {"enabled": True, "actions": ["gate_open"], "devices": {device_id: {"approved": True}}}},
         "guest_actions": {"gate_open": {"action": "gate_open", "mode": "service", "service": "switch.turn_on", "entity_id": "switch.gate", "entry_id": "gate-entry"}},
     })
     session_secret = "guest-session-secret"
@@ -75,7 +76,7 @@ def test_guest_action_is_rejected_outside_assigned_schedule(monkeypatch):
             "Site hours": {"days": ["wed"], "start": "09:00", "end": "17:00"}
         }),
         "guest_sessions": {hash_guest_secret(session_secret): {
-            "user_id": "HA001", "actions": ["gate_open"], "expires_at": 4_000_000_000, "last_actions": []
+            "user_id": "HA001", "device_id": device_id, "actions": ["gate_open"], "expires_at": 4_000_000_000, "last_actions": []
         }},
     }
     hass = SimpleNamespace(data={"akuvox_ac": root})
@@ -140,6 +141,8 @@ def test_guest_page_open_is_logged_without_notifications():
 def test_guest_session_shows_early_countdown_then_returns_controls_at_open(monkeypatch):
     now = datetime(2026, 12, 9, 8, 30, tzinfo=timezone.utc)
     user_hash, secret = "U" * 43, "S" * 43
+    device_secret = "D" * 43
+    device_id = hash_guest_secret(device_secret)
     guest_events = []
 
     class Coordinator:
@@ -156,6 +159,7 @@ def test_guest_session_shows_early_countdown_then_returns_controls_at_open(monke
             "user_hash": hash_guest_secret(user_hash),
             "secret_hash": hash_guest_secret(secret),
             "actions": ["gate_open"],
+            "devices": {device_id: {"approved": True, "label": "Android browser"}},
         }},
         "guest_actions": {"gate_open": {
             "action": "gate_open", "mode": "akuvox", "entry_id": "gate-entry", "relay": "1"
@@ -186,7 +190,7 @@ def test_guest_session_shows_early_countdown_then_returns_controls_at_open(monke
         remote = "192.0.2.90"
 
         async def json(self):
-            return {"user_hash": user_hash, "secret": secret}
+            return {"user_hash": user_hash, "secret": secret, "device_id": device_secret}
 
     monkeypatch.setattr(http_module.dt_util, "now", lambda: now)
     monkeypatch.setattr(http_module.web, "json_response", lambda payload, status=200, **_kwargs: Response(payload, status))
