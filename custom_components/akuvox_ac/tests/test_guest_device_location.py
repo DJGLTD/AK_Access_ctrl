@@ -6,8 +6,8 @@ from custom_components.akuvox_ac import http as http_module
 from custom_components.akuvox_ac.guest_access import hash_guest_secret
 
 
-def test_guest_device_is_pending_admin_approval_and_secret_is_only_stored_as_hash():
-    # A new link starts with an explicit empty registry, so first use is pending.
+def test_guest_device_is_automatically_approved_and_secret_is_only_stored_as_hash():
+    # The per-user link registers browsers automatically, up to the configured cap.
     guest = {"devices": {}}
     device_secret = "browser-key-" + "x" * 40
 
@@ -18,11 +18,28 @@ def test_guest_device_is_pending_admin_approval_and_secret_is_only_stored_as_has
         datetime(2026, 12, 11, 12, tzinfo=timezone.utc),
     )
 
-    assert result["status"] == "pending"
+    assert result["status"] == "approved"
     saved = guest["devices"][result["id"]]
-    assert saved["approved"] is False
+    assert saved["approved"] is True
     assert saved["platform"] == "iOS"
     assert device_secret not in str(guest)
+
+
+def test_existing_pending_browser_is_automatically_approved_on_next_visit():
+    device_secret = "browser-key-" + "z" * 40
+    device_id = hash_guest_secret(device_secret)
+    guest = {"devices": {device_id: {"approved": False}}}
+
+    result = http_module._register_guest_device(
+        guest,
+        device_secret,
+        {},
+        datetime(2026, 12, 11, 12, tzinfo=timezone.utc),
+    )
+
+    assert result["status"] == "approved"
+    assert result["upgraded"] is True
+    assert guest["devices"][device_id]["approved"] is True
 
 
 def test_pre_device_approval_guest_link_keeps_first_browser_working():
@@ -136,7 +153,7 @@ def test_guest_settings_expose_device_controls_without_a_location_checkbox_and_r
     assert "/3 slots" in html
 
 
-def test_guest_device_must_be_approved_before_session_and_revocation_ends_session(monkeypatch):
+def test_guest_device_is_approved_on_first_visit_and_revocation_ends_session(monkeypatch):
     user_key, link_secret, device_secret = "U" * 43, "S" * 43, "D" * 43
     device_id = hash_guest_secret(device_secret)
     events = []
@@ -199,32 +216,24 @@ def test_guest_device_must_be_approved_before_session_and_revocation_ends_sessio
                 "device_metadata": {"user_agent": "iPhone Safari", "platform": "iOS", "language": "en-GB"},
             }
 
-    pending = asyncio.run(http_module.AkuvoxGuestSession().post(SessionRequest()))
-    assert pending.status == 202
-    assert pending.payload["device_status"] == "pending"
-    assert settings.data["guest_users"]["HA001"]["devices"][device_id]["approved"] is False
+    accepted = asyncio.run(http_module.AkuvoxGuestSession().post(SessionRequest()))
+    assert accepted.status == 200
+    assert settings.data["guest_users"]["HA001"]["devices"][device_id]["approved"] is True
     assert events[0]["GuestDevice"] == "iPhone browser"
     assert events[0]["GuestBrowserPlatform"] == "iOS"
+    assert accepted.payload["actions"][0]["id"] == "gate_open"
+
+    session_hash = hash_guest_secret(accepted.cookie)
+    assert session_hash in root["guest_sessions"]
 
     class AdminRequest:
         app = {"hass": hass}
         headers = {}
 
-        def __init__(self, operation):
-            self.operation = operation
-
         async def json(self):
-            return {"operation": self.operation, "user_id": "HA001", "device_id": device_id}
+            return {"operation": "revoke_device", "user_id": "HA001", "device_id": device_id}
 
-    approved = asyncio.run(http_module.AkuvoxGuestAdmin().post(AdminRequest("approve_device")))
-    assert approved.payload == {"ok": True}
-    accepted = asyncio.run(http_module.AkuvoxGuestSession().post(SessionRequest()))
-    assert accepted.status == 200
-    assert accepted.payload["actions"][0]["id"] == "gate_open"
-
-    session_hash = hash_guest_secret(accepted.cookie)
-    assert session_hash in root["guest_sessions"]
-    revoked = asyncio.run(http_module.AkuvoxGuestAdmin().post(AdminRequest("revoke_device")))
+    revoked = asyncio.run(http_module.AkuvoxGuestAdmin().post(AdminRequest()))
     assert revoked.payload == {"ok": True}
     assert session_hash not in root["guest_sessions"]
 

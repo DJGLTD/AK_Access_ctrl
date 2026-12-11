@@ -8155,15 +8155,10 @@ def _register_guest_device(
     metadata: Any,
     now: dt.datetime,
 ) -> Dict[str, Any]:
-    """Register a browser as pending until an admin approves it; cap slots at five."""
+    """Register and approve browsers automatically while enforcing the per-link cap."""
     token = device_secret if isinstance(device_secret, str) else ""
     if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token):
         return {"status": "invalid"}
-    # Before device approval existed, links were bearer credentials. Preserve
-    # that behavior for a pre-existing link's first browser, then require
-    # approval for every additional browser. Newly created links start with an
-    # explicit empty registry and therefore require approval from first use.
-    legacy_link = "devices" not in guest
     devices = guest.get("devices")
     if not isinstance(devices, dict):
         devices = {}
@@ -8171,24 +8166,30 @@ def _register_guest_device(
     device_id = hash_guest_secret(token)
     record = devices.get(device_id)
     if isinstance(record, dict):
+        upgraded = record.get("approved") is not True
+        record["approved"] = True
+        if upgraded:
+            record["approved_at"] = now.isoformat()
         record["last_seen"] = now.isoformat()
         return {
-            "status": "approved" if record.get("approved") is True else "pending",
+            "status": "approved",
             "id": device_id,
             "record": record,
             "created": False,
+            "upgraded": upgraded,
         }
     if len(devices) >= GUEST_DEVICE_LIMIT:
         return {"status": "limit"}
     record = {
         **_normalize_guest_device_metadata(metadata),
-        "approved": legacy_link,
+        "approved": True,
+        "approved_at": now.isoformat(),
         "first_seen": now.isoformat(),
         "last_seen": now.isoformat(),
     }
     devices[device_id] = record
     return {
-        "status": "approved" if legacy_link else "pending",
+        "status": "approved",
         "id": device_id,
         "record": record,
         "created": True,
@@ -9301,9 +9302,7 @@ class AkuvoxGuestSession(HomeAssistantView):
                 "error": "This browser is waiting for an administrator to approve it.",
                 "device_status": "pending",
             }, status=202)
-        if registration.get("created"):
-            # Persist the first-browser compatibility migration so subsequent
-            # browsers on an older link correctly require admin approval.
+        if registration.get("created") or registration.get("upgraded"):
             await _save_guest_settings(settings)
         raw_session = new_guest_secret()
         session_hash = hash_guest_secret(raw_session)
