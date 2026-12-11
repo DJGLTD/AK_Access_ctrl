@@ -8397,6 +8397,38 @@ def _guest_gate_state(hass: HomeAssistant, settings: Any) -> Optional[str]:
     return {"on": "open", "off": "closed"}.get(value)
 
 
+def _guest_gate_safety_blocked(hass: HomeAssistant, settings: Any) -> bool:
+    """Return true only when the beam is blocked and gate-opening relays are inactive."""
+    try:
+        beam_state = str(getattr(hass.states.get("binary_sensor.gate_beam_input_0"), "state", "") or "").strip().lower()
+    except Exception:
+        return False
+    if beam_state != "off":
+        return False
+
+    configured = getattr(settings, "data", {}).get("guest_actions", {})
+    configured = configured if isinstance(configured, dict) else {}
+    for action in ("gate_open", "gate_hold_open", "pedestrian_open"):
+        config = configured.get(action)
+        config = config if isinstance(config, dict) else {}
+        entity_id = str(config.get("state_entity") or "").strip().lower()
+        if not entity_id and action == "gate_hold_open":
+            entity_id = "switch.hold_gate_open"
+        if not entity_id:
+            continue
+        if not re.fullmatch(r"[a-z_]+\.[a-z0-9_]+", entity_id):
+            return False
+        try:
+            raw_state = str(getattr(hass.states.get(entity_id), "state", "") or "").strip().lower()
+        except Exception:
+            return False
+        if not raw_state or raw_state in {"unknown", "unavailable"}:
+            return False
+        if raw_state == str(config.get("active_state") or "on").strip().lower():
+            return False
+    return True
+
+
 def _guest_custom_toggle_states(hass: HomeAssistant, settings: Any, actions: Set[str]) -> Dict[str, Optional[str]]:
     """Return states only for custom toggles granted in both directions."""
     granted = normalize_guest_grants(actions)
@@ -8452,6 +8484,7 @@ def _guest_action_response(
         response["custom_toggle_states"] = _guest_custom_toggle_states(hass, settings, actions)
         if actions.intersection({"gate_open", "gate_close", "gate_hold_open", "pedestrian_open"}):
             response["gate_state"] = _guest_gate_state(hass, settings)
+            response["gate_safety_blocked"] = _guest_gate_safety_blocked(hass, settings)
     return response
 
 
@@ -9380,6 +9413,7 @@ class AkuvoxGuestAction(HomeAssistantView):
             response["external_lights_state"] = lights_state
         if allowed.intersection({"gate_open", "gate_close", "gate_hold_open", "pedestrian_open"}):
             response["gate_state"] = _guest_gate_state(hass, settings)
+            response["gate_safety_blocked"] = _guest_gate_safety_blocked(hass, settings)
         response["custom_toggle_states"] = _guest_custom_toggle_states(hass, settings, allowed)
         return web.json_response(response)
 

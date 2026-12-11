@@ -220,6 +220,23 @@ def test_action_configuration_requires_scoped_entry_and_domain_safe_entity():
     }) is None
 
 
+def test_action_configuration_preserves_valid_state_sensor_mapping():
+    assert sanitize_guest_action_config({
+        "action": "gate_hold_open", "service": "script.turn_on",
+        "entity_id": "script.hold_gate", "entry_id": "gate-entry",
+        "state_entity": "switch.hold_gate_open", "active_state": "on",
+    }) == {
+        "action": "gate_hold_open", "mode": "service", "service": "script.turn_on",
+        "entity_id": "script.hold_gate", "entry_id": "gate-entry",
+        "state_entity": "switch.hold_gate_open", "active_state": "on",
+    }
+    assert sanitize_guest_action_config({
+        "action": "gate_hold_open", "service": "script.turn_on",
+        "entity_id": "script.hold_gate", "entry_id": "gate-entry",
+        "state_entity": "switch.hold_gate_open;script.turn_on", "active_state": "on",
+    }) is None
+
+
 def test_guest_action_response_includes_state_for_paired_lighting_controls():
     actions = {
         "external_lights_on": {
@@ -346,6 +363,70 @@ def test_guest_gate_sensor_maps_on_to_open_and_off_to_closed():
     for raw, expected in (("on", "open"), ("off", "closed"), ("unavailable", None)):
         hass = SimpleNamespace(states=SimpleNamespace(get=lambda _entity, value=raw: SimpleNamespace(state=value)))
         assert http_module._guest_gate_state(hass, settings) == expected
+
+
+def test_guest_gate_safety_warning_requires_blocked_beam_and_inactive_opening_relays():
+    settings = SimpleNamespace(data={"guest_actions": {
+        "gate_open": {"action": "gate_open", "mode": "service", "service": "script.turn_on", "entity_id": "script.open_gate", "state_entity": "switch.open_gate", "active_state": "on"},
+        "gate_hold_open": {"action": "gate_hold_open", "mode": "service", "service": "script.turn_on", "entity_id": "script.hold_gate", "state_entity": "switch.hold_gate_open", "active_state": "on"},
+        "pedestrian_open": {"action": "pedestrian_open", "mode": "service", "service": "script.turn_on", "entity_id": "script.pedestrian_open", "state_entity": "switch.pedestrian_gate", "active_state": "on"},
+    }})
+
+    def hass_with_states(**states):
+        return SimpleNamespace(states=SimpleNamespace(
+            get=lambda entity_id: SimpleNamespace(state=states.get(entity_id, "unavailable"))
+        ))
+
+    safe_states = {
+        "binary_sensor.gate_beam_input_0": "off",
+        "switch.open_gate": "off",
+        "switch.hold_gate_open": "off",
+        "switch.pedestrian_gate": "off",
+    }
+    assert http_module._guest_gate_safety_blocked(hass_with_states(**safe_states), settings) is True
+
+    held_open = dict(safe_states, **{"switch.hold_gate_open": "on"})
+    assert http_module._guest_gate_safety_blocked(hass_with_states(**held_open), settings) is False
+
+    opening = dict(safe_states, **{"switch.open_gate": "on"})
+    assert http_module._guest_gate_safety_blocked(hass_with_states(**opening), settings) is False
+
+    clear_beam = dict(safe_states, **{"binary_sensor.gate_beam_input_0": "on"})
+    assert http_module._guest_gate_safety_blocked(hass_with_states(**clear_beam), settings) is False
+
+    unknown_beam = dict(safe_states, **{"binary_sensor.gate_beam_input_0": "unavailable"})
+    assert http_module._guest_gate_safety_blocked(hass_with_states(**unknown_beam), settings) is False
+
+
+def test_guest_action_response_includes_gate_safety_warning_state():
+    settings = SimpleNamespace(data={"guest_actions": {
+        "gate_close": {"action": "gate_close", "mode": "service", "service": "script.turn_on", "entity_id": "script.close_gate"},
+        "gate_hold_open": {"action": "gate_hold_open", "mode": "service", "service": "script.turn_on", "entity_id": "script.hold_gate", "state_entity": "switch.hold_gate_open"},
+    }})
+    states = {
+        "binary_sensor.gate_beam_input_0": "off",
+        "switch.hold_gate_open": "off",
+    }
+    hass = SimpleNamespace(states=SimpleNamespace(
+        get=lambda entity_id: SimpleNamespace(state=states.get(entity_id, "unavailable"))
+    ))
+
+    response = http_module._guest_action_response(
+        {"gate_close", "gate_hold_open"}, hass=hass, settings=settings
+    )
+
+    assert response["gate_safety_blocked"] is True
+
+
+def test_guest_safety_banner_is_rendered_under_guest_controls():
+    from pathlib import Path
+
+    page = (Path(http_module.STATIC_ROOT) / "guest_access.html").read_text(encoding="utf-8")
+    script = (Path(http_module.STATIC_ROOT) / "guest_access.js").read_text(encoding="utf-8")
+
+    assert '<div id="gateSafetyWarning"' in page
+    assert page.index('id="controls"') < page.index('id="gateSafetyWarning"')
+    assert "applyGateSafetyWarning" in script
 
 
 def test_guest_link_retrieval_requires_admin(monkeypatch):
@@ -542,7 +623,10 @@ def test_guest_action_enforces_origin_and_runs_only_granted_action(monkeypatch):
             return default
 
     response = asyncio.run(http_module.AkuvoxGuestAction().post(Request()))
-    assert response["args"][0] == {"ok": True, "gate_state": None, "custom_toggle_states": {}}
+    assert response["args"][0] == {
+        "ok": True, "gate_state": None, "gate_safety_blocked": False,
+        "custom_toggle_states": {},
+    }
     assert calls[0]["triggered_by_id"] == "HA001"
     assert calls[0]["event_label"] == "Steve opened the gate"
     assert calls[0]["event_metadata"]["GuestDevice"] == "iPhone browser"
