@@ -93,13 +93,19 @@
     .settings-section-heading{display:flex;align-items:baseline;justify-content:space-between;gap:1rem;flex-wrap:wrap;border-bottom:1px solid var(--border);padding:0 0 .65rem;margin-bottom:.9rem;}
     .settings-section-heading h3{font-size:1.08rem;font-weight:700;margin:0;text-wrap:balance;}
     .settings-section-heading p{color:var(--muted);font-size:.84rem;margin:0;text-wrap:pretty;}
-    .settings-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem;align-items:stretch;}
+    .settings-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem;align-items:start;}
     .settings-grid > .card{margin:0!important;min-width:0;border-radius:.8rem;overflow:hidden;}
     .settings-grid > .card .card-header{padding:.85rem 1rem;font-weight:650;}
     .settings-grid > .card .card-body{padding:1rem;}
     .settings-overview{grid-column:1 / -1;}
     .settings-compact,.settings-half{grid-column:span 1;}
-    #systemSettings .settings-grid > .card:last-child{grid-column:1 / -1;}
+    #systemSettings{max-width:92rem;}
+    #systemSettings .settings-grid > .card:last-child{grid-column:span 1;}
+    #userSettings{max-width:76rem;}
+    #userSettings .settings-grid{align-items:start;}
+    #alertsContainer{max-height:min(65vh,48rem);overflow:auto;overscroll-behavior:contain;padding-right:.25rem;}
+    #diagnosticsSettings{max-width:58rem;}
+    #diagnosticsSettings .settings-grid > .card{grid-column:1 / -1;}
     #settingsBackRow{margin-bottom:.2rem;}
     #settingsBackRow h2{font-size:1.45rem;font-weight:720;letter-spacing:-.025em;}
     #settingsBackRow .btn{min-height:40px;}
@@ -111,7 +117,8 @@
     .settings-grid .form-check{min-height:30px;}
     .settings-grid .form-check-input{cursor:pointer;}
     .settings-grid .form-check-label{line-height:1.45;}
-    @media (max-width: 900px){.settings-grid{grid-template-columns:minmax(0,1fr);}.settings-grid > .card{grid-column:1 / -1!important;}}
+    @media (max-width: 1100px){#systemSettings{max-width:76rem;}}
+    @media (max-width: 900px){.settings-grid{grid-template-columns:minmax(0,1fr);}.settings-grid > .card{grid-column:1 / -1!important;}#alertsContainer{max-height:60vh;}}
     @media (max-width: 576px){
       .settings-nav{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));overflow:visible;margin:.75rem 0 1.25rem;padding:.4rem;}
       .settings-nav a{white-space:normal;min-height:44px;}

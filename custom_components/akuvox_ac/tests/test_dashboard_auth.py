@@ -198,6 +198,42 @@ def test_dashboard_post_views_use_dashboard_session_token_instead_of_signed_post
     assert http_module.AkuvoxUIAction.requires_auth is False
     assert http_module.AkuvoxUISettings.requires_auth is False
     assert http_module.AkuvoxUISupportBundle.requires_auth is False
+    assert http_module.AkuvoxDashboardView.requires_auth is False
+
+
+def test_guest_settings_shell_loads_without_request_user_but_data_api_stays_admin_gated(monkeypatch):
+    async def run_in_executor(func, *args):
+        return func(*args)
+
+    hass = SimpleNamespace(data={DOMAIN: {}}, async_add_executor_job=run_in_executor)
+    request = _Request(headers={}, query={})
+    request.app = {"hass": hass}
+    request.scheme = "https"
+    request.host = "ha.local"
+
+    monkeypatch.setattr(http_module, "_signed_paths_for_request", lambda *_args: {})
+    monkeypatch.setattr(
+        http_module.web,
+        "Response",
+        lambda *, text, content_type: SimpleNamespace(status=200, text=text, headers={}, content_type=content_type),
+    )
+    response = asyncio.run(http_module.AkuvoxDashboardView().get(request, "guest-settings"))
+
+    assert response.status == 200
+    assert 'id="guestUser"' in response.text
+    assert not http_module._request_can_manage_dashboard_access(request, hass)
+
+    class GuestAdminRequest:
+        app = {"hass": hass}
+        headers = {}
+        scheme = "https"
+        host = "ha.local"
+
+        async def json(self):
+            return {"operation": "reset_guest_lockouts"}
+
+    api_response = asyncio.run(http_module.AkuvoxGuestAdmin().post(GuestAdminRequest()))
+    assert api_response["kwargs"]["status"] == 403
     assert http_module.SIGNED_API_PATHS["impersonation"] == "/api/akuvox_ac/ui/impersonation"
     assert "refresh_events" in http_module.ALLOWED_DASHBOARD_SERVICE_PROXY
     assert "delete_user" in http_module.ALLOWED_DASHBOARD_SERVICE_PROXY

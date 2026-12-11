@@ -3,6 +3,8 @@
   const message = document.getElementById('message');
   const messageText = document.getElementById('messageText');
   const accessDenied = document.getElementById('accessDenied');
+  const devicePending = document.getElementById('devicePending');
+  const shareLocation = document.getElementById('shareLocation');
   const pageTitle = document.getElementById('guestPageTitle');
   const greeting = document.getElementById('guestGreeting');
   const accessWindowStatus = document.getElementById('accessWindowStatus');
@@ -26,6 +28,43 @@
   let accessWindowTimer = null;
   let nextAccessAt = '';
   let renderedActionIds = '';
+  const deviceStorageKey = 'akuvox_guest_device_key_v1';
+
+  function browserDeviceProfile() {
+    let id = '';
+    try {
+      id = localStorage.getItem(deviceStorageKey) || '';
+      if (!/^[A-Za-z0-9_-]{32,128}$/.test(id)) {
+        const bytes = new Uint8Array(32);
+        crypto.getRandomValues(bytes);
+        id = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+        localStorage.setItem(deviceStorageKey, id);
+      }
+    } catch (_) {
+      throw new Error('Browser storage is required for device approval. Please enable site storage and reload.');
+    }
+    return {
+      device_id: id,
+      device_metadata: {
+        user_agent: navigator.userAgent || '',
+        platform: navigator.userAgentData?.platform || navigator.platform || '',
+        language: navigator.language || '',
+      },
+    };
+  }
+
+  function requestedLocation() {
+    if (!shareLocation?.checked || !navigator.geolocation) return Promise.resolve(null);
+    return new Promise(resolve => navigator.geolocation.getCurrentPosition(
+      position => resolve({
+        latitude: position.coords.latitude,
+        longitude: position.coords.longitude,
+        accuracy: position.coords.accuracy,
+      }),
+      () => resolve(null),
+      {enableHighAccuracy:false, timeout:5000, maximumAge:30000},
+    ));
+  }
 
   function setMessage(text, error = false) {
     window.clearTimeout(messageTimer);
@@ -35,15 +74,32 @@
     messageTimer = window.setTimeout(() => { message.hidden = true; }, 5000);
   }
 
-  function showAccessDenied() {
+  function showAccessDenied(text = 'Access denied') {
     window.clearTimeout(messageTimer);
     if (accessWindowTimer) window.clearInterval(accessWindowTimer);
     accessWindowTimer = null;
     message.hidden = true;
     accessWindowStatus.hidden = true;
+    if (devicePending) devicePending.hidden = true;
+    if (shareLocation?.closest('.location-consent')) shareLocation.closest('.location-consent').hidden = true;
     controls.replaceChildren();
     controls.hidden = true;
     accessDenied.hidden = false;
+    accessDenied.textContent = text;
+  }
+
+  function showDevicePending(text) {
+    window.clearTimeout(messageTimer);
+    message.hidden = true;
+    accessDenied.hidden = true;
+    accessWindowStatus.hidden = true;
+    controls.replaceChildren();
+    controls.hidden = true;
+    if (shareLocation?.closest('.location-consent')) shareLocation.closest('.location-consent').hidden = true;
+    if (devicePending) {
+      devicePending.textContent = text;
+      devicePending.hidden = false;
+    } else showAccessDenied(text);
   }
 
   function updateAccessCountdown() {
@@ -76,6 +132,7 @@
       renderedActionIds = '';
       nextAccessAt = String(accessWindow.next_access_at || '');
       accessWindowStatus.hidden = false;
+      if (shareLocation?.closest('.location-consent')) shareLocation.closest('.location-consent').hidden = true;
       updateAccessCountdown();
       if (!accessWindowTimer) accessWindowTimer = window.setInterval(updateAccessCountdown, 1000);
       return;
@@ -83,6 +140,8 @@
     if (accessWindowTimer) window.clearInterval(accessWindowTimer);
     accessWindowTimer = null;
     accessWindowStatus.hidden = true;
+    if (devicePending) devicePending.hidden = true;
+    if (shareLocation?.closest('.location-consent')) shareLocation.closest('.location-consent').hidden = false;
     controls.hidden = false;
     accessDenied.hidden = true;
     applyStates(result);
@@ -235,10 +294,11 @@
           ? (gateState === 'open' ? 'gate_close' : 'gate_open')
           : item.id;
       try {
+        const location = await requestedLocation();
         const response = await fetch(actionUrl, {
           method:'POST', credentials:'same-origin', cache:'no-store',
           headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({action:actionId})
+          body:JSON.stringify({action:actionId, location})
         });
         const result = await response.json();
         if (response.status === 401 || response.status === 403) { showAccessDenied(); return; }
@@ -304,21 +364,30 @@
         try { sessionStorage.setItem('akuvox_guest_link_secret', fragment); } catch (_) {}
       }
       if (credential) {
+        const deviceProfile = browserDeviceProfile();
         response = await fetch(sessionUrl, {
           method:'POST', credentials:'same-origin', cache:'no-store',
           headers:{'Content-Type':'application/json'},
-          body:JSON.stringify(userHash ? {user_hash:userHash, secret} : {secret})
+          body:JSON.stringify(userHash
+            ? {user_hash:userHash, secret, ...deviceProfile}
+            : {secret, ...deviceProfile})
         });
       } else {
         response = await fetch(`${sessionUrl}?page_view=1`, {credentials:'same-origin', cache:'no-store'});
       }
       const result = await response.json();
+      if (response.status === 202 && result.device_status === 'pending') {
+        showDevicePending(result.error || 'This browser is waiting for an administrator to approve it.');
+        return;
+      }
       if (!response.ok || !result.ok) {
         if (response.status === 401 || response.status === 403) {
           if (response.status === 401 && result.error !== 'guest session expired') {
             try { sessionStorage.removeItem('akuvox_guest_link_secret'); } catch (_) {}
           }
-          showAccessDenied();
+          showAccessDenied(result.error === 'guest link is at its five-device limit'
+            ? 'This guest link has reached its five-device limit. Ask an administrator to remove an old device.'
+            : 'Access denied');
           return;
         }
         throw new Error(result.error || 'Access denied');
