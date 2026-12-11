@@ -1362,6 +1362,12 @@ function describeEventForDisplay(event){
   const device = pickFirstEventText(event, EVENT_DEVICE_KEYS);
   const deviceLabel = device || label;
   const typeLabel = getEventTypeLabel(event);
+  const guestPageType = String(typeLabel || '').toLowerCase();
+  if (String(event?.AccessMethod || event?.access_method || '').toLowerCase() === 'guest link' && guestPageType.includes('guest page opened')) {
+    const guestName = pickFirstEventText(event, ['UserName','user_name','User','user','Name']) || 'Guest';
+    const action = guestPageType.includes('early') ? 'Guest page opened early' : 'Guest page opened';
+    return { category: 'access', title: `${guestName} - ${action}`, highlight: action };
+  }
   if (isHomeAssistantOpenEvent(event, typeLabel)) {
     const actor = homeAssistantOpenActor(event);
     return {

@@ -133,9 +133,19 @@ def test_guest_page_open_is_logged_without_notifications():
         hass, root, settings, {"gate_open"}, "HA001", "Debs", early=True
     ))
 
-    assert calls[0]["Event"] == "Debs opened guest access page early"
+    assert calls[0]["Event"] == "Debs - Guest page opened early"
     assert calls[0]["_skip_notifications"] is True
     assert calls[0]["Result"] == "Guest Page Opened"
+
+
+def test_guest_page_event_title_uses_guest_name_in_dashboard_and_history():
+    from pathlib import Path
+
+    static_root = Path(http_module.STATIC_ROOT)
+    for filename in ("index.html", "index-mob.html", "event_history.html", "event_history-mob.html"):
+        html = (static_root / filename).read_text(encoding="utf-8")
+        assert "guest link" in html
+        assert "Guest page opened" in html
 
 
 def test_guest_session_shows_early_countdown_then_returns_controls_at_open(monkeypatch):
@@ -202,7 +212,7 @@ def test_guest_session_shows_early_countdown_then_returns_controls_at_open(monke
         "active": False,
         "next_access_at": "2026-12-09T09:00:00+00:00",
     }
-    assert guest_events[0]["Event"] == "Debs opened guest access page early"
+    assert guest_events[0]["Event"] == "Debs - Guest page opened early"
     class GetRequest:
         app = {"hass": hass}
         secure = True
