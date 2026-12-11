@@ -881,6 +881,8 @@ def test_guest_and_dashboard_control_pages_are_wired_without_exposing_secrets():
     assert "Pedestrian gate" in guest_js
     assert "Close gate" in guest_js
     assert "hasGateToggle" in guest_js
+    assert "actionIds.has('gate_open') && actionIds.has('gate_close') && !actionIds.has('gate_hold_open')" in guest_js
+    assert "actionIds.has('gate_hold_open') && ['gate_open', 'gate_close'].includes(item?.id)" in guest_js
     assert "gate_state" in guest_js
     assert "user_hash" in guest_js
     assert 'id="guestGreeting"' in guest_html
