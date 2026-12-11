@@ -53,18 +53,19 @@ def test_desktop_settings_system_users_and_diagnostics_use_compact_adaptive_grid
     assert "@media (max-width: 1100px)" in html
 
 
-def test_guest_device_registration_caps_all_pending_and_approved_devices_at_five():
-    guest = {"devices": {f"device-{index}": {"approved": index < 4} for index in range(5)}}
+def test_guest_device_registration_caps_all_pending_and_approved_devices_at_three():
+    assert http_module.GUEST_DEVICE_LIMIT == 3
+    guest = {"devices": {f"device-{index}": {"approved": index < 2} for index in range(3)}}
 
     result = http_module._register_guest_device(
         guest,
-        "sixth-device-" + "x" * 40,
+        "fourth-device-" + "x" * 40,
         {},
         datetime(2026, 12, 11, 12, tzinfo=timezone.utc),
     )
 
     assert result["status"] == "limit"
-    assert len(guest["devices"]) == 5
+    assert len(guest["devices"]) == 3
 
 
 def test_approved_device_can_resume_and_refreshes_last_seen():
@@ -117,7 +118,7 @@ def test_invalid_guest_location_is_not_persisted():
     assert result == {"LocationStatus": "unavailable"}
 
 
-def test_guest_settings_expose_device_controls_and_optional_location_consent():
+def test_guest_settings_expose_device_controls_without_a_location_checkbox_and_refresh_devices():
     from pathlib import Path
 
     html = (Path(http_module.STATIC_ROOT) / "guest_settings.html").read_text(encoding="utf-8")
@@ -126,8 +127,13 @@ def test_guest_settings_expose_device_controls_and_optional_location_consent():
     assert 'id="guestDevices"' in html
     assert "Approve device" in html
     assert "Remove device" in html
-    assert 'id="shareLocation"' in guest_page
-    assert "Location is optional" in guest_page
+    assert 'id="shareLocation"' not in guest_page
+    assert "may ask to share your location when you tap a control" in guest_page
+    assert "await requestedLocation()" in (Path(http_module.STATIC_ROOT) / "guest_access.js").read_text(encoding="utf-8")
+    assert "function refreshRegisteredDevices()" in html
+    assert "window.setInterval(refreshRegisteredDevices,10000)" in html
+    assert "Registered browsers" in html
+    assert "/3 slots" in html
 
 
 def test_guest_device_must_be_approved_before_session_and_revocation_ends_session(monkeypatch):
