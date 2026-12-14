@@ -353,6 +353,42 @@ def test_dispatch_notification_appends_system_event_on_failure():
 
 
 @pytest.mark.parametrize(
+    ("event", "expected_title"),
+    [
+        (
+            {"_source": "guest_control", "Event": "Debs opened the gate", "AccessMethod": "Guest link"},
+            "Eyries Farm Guest Access • Gate",
+        ),
+        (
+            {"Event": "Intercom called - Gate Opened", "Type": "Call"},
+            "Eyries Farm • Gate",
+        ),
+    ],
+)
+def test_dispatch_notification_uses_guest_site_branding_for_guest_and_call_events(event, expected_title):
+    storage = _StorageStub()
+    coord = _build_coordinator(_APIStub([]), storage)
+    coord.device_name = "Gate"
+    coord.events = []
+    coord.hass.services = _ServiceStub()
+    settings = _SettingsStub(["mobile_app_admin_phone"])
+    settings.data = {"guest_page_title": "Eyries Farm"}
+    coord.hass.data = {
+        DOMAIN: {"settings_store": settings}
+    }
+
+    asyncio.run(coord._dispatch_notification(event, ["mobile_app_admin_phone"]))
+
+    assert coord.hass.services.calls[0]["data"]["title"] == expected_title
+    assert storage.data["notification_diagnostics"][0]["title"] == expected_title
+    asyncio.run(coord._send_alert_notification(
+        "user_granted", user_id="HA014", extra={"event": event}
+    ))
+    assert coord.hass.services.calls[1]["data"]["title"] == expected_title
+    assert storage.data["notification_diagnostics"][-1]["title"] == expected_title
+
+
+@pytest.mark.parametrize(
     ("event", "expected_message"),
     [
         ({"UserName": "Alice", "Type": "Private PIN"}, "Alice opened the gate via code."),
