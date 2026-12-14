@@ -992,6 +992,10 @@ def test_mobile_user_editor_has_per_user_guest_access_controls_without_secret_ap
     www = Path(http_module.STATIC_ROOT)
     users_html = (www / "users-mob.html").read_text(encoding="utf-8")
     http_source = Path(http_module.__file__).read_text(encoding="utf-8")
+    save_handler = users_html.split("async function saveGuestAccessForCurrentUser(){", 1)[1].split(
+        "\nfunction sanitizeImpersonation", 1
+    )[0]
+    assert "const uniqueActions = [...new Set(actions)];" in save_handler
     assert 'id="guest_access_enabled"' in users_html
     assert 'Enable guest access for this user' in users_html
     assert 'id="guestAccessUserOptions" hidden' in users_html
