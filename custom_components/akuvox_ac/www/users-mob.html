@@ -1221,6 +1221,14 @@ async function saveGuestAccessForCurrentUser(){
   if (!CURRENT?.id || !USER_SETTINGS_AVAILABLE) return;
   const enabled = !!document.getElementById('guest_access_enabled')?.checked;
   const actions = [...document.querySelectorAll('input[name="guest_action"]:checked')].map(input => input.value);
+  if (actions.some(action => ['external_lights_on', 'external_lights_off'].includes(action))) {
+    actions.push('external_lights_on', 'external_lights_off');
+  }
+  (GUEST_CONFIGURATION?.custom_toggles || []).forEach(toggle => {
+    const onId = `custom_${toggle.id}_on`, offId = `custom_${toggle.id}_off`;
+    if (actions.includes(onId) || actions.includes(offId)) actions.push(onId, offId);
+  });
+  const uniqueActions = [...new Set(actions)];
   const current = GUEST_CONFIGURATION?.users?.[CURRENT.id] || {};
   const button = document.getElementById('saveGuestAccessUserBtn');
   const status = document.getElementById('guestAccessUserStatus');
