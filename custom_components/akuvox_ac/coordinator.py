@@ -2083,6 +2083,27 @@ class AkuvoxCoordinator(DataUpdateCoordinator):
         suffix = f" via {method}" if method else ""
         return f"{who} opened the gate{suffix}."
 
+    def _access_notification_title(self, event: Optional[Dict[str, Any]]) -> Optional[str]:
+        """Use the guest site name for guest controls and call-to-open notifications."""
+        is_guest_action = isinstance(event, dict) and event.get("_source") == "guest_control"
+        if not is_guest_action and self._access_method_label(event) != "Call":
+            return None
+
+        root = self.hass.data.get(DOMAIN, {}) or {}
+        settings = root.get("settings_store") if isinstance(root, dict) else None
+        settings_data = getattr(settings, "data", {})
+        configured = str(settings_data.get("guest_page_title") or "").strip() if isinstance(settings_data, dict) else ""
+        if not configured or configured.casefold() == "guest access":
+            return None
+
+        site_name = re.sub(r"\s*guest access\s*$", "", configured, flags=re.IGNORECASE).strip()
+        if is_guest_action:
+            guest_title = configured if configured.casefold().endswith("guest access") else f"{site_name} Guest Access"
+            title_prefix = guest_title or configured
+        else:
+            title_prefix = site_name or configured
+        return f"{title_prefix} • {self.device_name}" if title_prefix else None
+
     def _notification_target_items(
         self,
         targets: List[Any],
@@ -2252,6 +2273,8 @@ class AkuvoxCoordinator(DataUpdateCoordinator):
         if not notify_targets:
             return
 
+        title = self._access_notification_title(event) or self.device_name
+
         service = getattr(self.hass, "services", None)
         if service is None or not hasattr(service, "async_call"):
             for target in notify_targets:
@@ -2261,7 +2284,7 @@ class AkuvoxCoordinator(DataUpdateCoordinator):
                     event_type="non_key_access",
                     status="skipped",
                     target=target,
-                    title=self.device_name,
+                    title=title,
                     message=self._notification_event_summary(event),
                     user_id=self._extract_event_user_id(event),
                     user_name=self._extract_event_user_name(event),
@@ -2282,7 +2305,7 @@ class AkuvoxCoordinator(DataUpdateCoordinator):
             notification_data["access_method"] = access_method
         data = {
             "message": message,
-            "title": self.device_name,
+            "title": title,
             "data": notification_data,
         }
 
@@ -2301,7 +2324,7 @@ class AkuvoxCoordinator(DataUpdateCoordinator):
                     event_type="non_key_access",
                     status="sent",
                     target=target,
-                    title=self.device_name,
+                    title=title,
                     message=message,
                     user_id=self._extract_event_user_id(event),
                     user_name=user_label,
@@ -2317,7 +2340,7 @@ class AkuvoxCoordinator(DataUpdateCoordinator):
                     event_type="non_key_access",
                     status="failed",
                     target=target,
-                    title=self.device_name,
+                    title=title,
                     message=message,
                     user_id=self._extract_event_user_id(event),
                     user_name=user_label,
@@ -2366,6 +2389,7 @@ class AkuvoxCoordinator(DataUpdateCoordinator):
                 if key not in data:
                     data[key] = value
 
+        notification_event: Optional[Dict[str, Any]] = None
         if event_type == "device_offline":
             message = f"{self.device_name} has been offline for 5 minutes."
         elif event_type == "integrity_failed":
@@ -2377,6 +2401,7 @@ class AkuvoxCoordinator(DataUpdateCoordinator):
             event = None
             if extra and isinstance(extra.get("event"), dict):
                 event = extra["event"]
+            notification_event = event
             who = self._extract_event_user_name(event) if event else None
             if not who:
                 who = user_id or "Unknown user"
@@ -2387,7 +2412,7 @@ class AkuvoxCoordinator(DataUpdateCoordinator):
         else:
             message = summary or f"{event_type} on {self.device_name}"
 
-        title = f"Akuvox • {self.device_name}"
+        title = self._access_notification_title(notification_event) or f"Akuvox • {self.device_name}"
         service = getattr(self.hass, "services", None)
         if not service or not hasattr(service, "async_call"):
             for target in targets:
