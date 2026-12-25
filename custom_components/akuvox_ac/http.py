@@ -8673,6 +8673,118 @@ async def _record_guest_action(
     await coord.async_handle_manual_event(dict(event))
 
 
+def async_listen_for_home_assistant_gate_actions(hass: HomeAssistant):
+    """Record configured gate service calls made outside this integration's UI.
+
+    Home Assistant dashboard cards and HomeKit can invoke the same configured
+    service directly. Those calls do not pass through the integration's guest
+    action handler or necessarily create an Akuvox door-log record.
+    """
+    root = hass.data.setdefault(DOMAIN, {})
+
+    async def _handle_service_call(event):
+        event_data = getattr(event, "data", {})
+        if not isinstance(event_data, dict):
+            return
+
+        context = getattr(event, "context", None)
+        context_id = str(getattr(context, "id", "") or "").strip()
+        now_monotonic = time.monotonic()
+        suppressed = root.get("_guest_action_service_contexts")
+        if isinstance(suppressed, dict):
+            for key, expires_at in list(suppressed.items()):
+                if not isinstance(expires_at, (int, float)) or expires_at <= now_monotonic:
+                    suppressed.pop(key, None)
+            if context_id and context_id in suppressed:
+                suppressed.pop(context_id, None)
+                return
+
+        domain = str(event_data.get("domain") or "").strip().lower()
+        service_name = str(event_data.get("service") or "").strip().lower()
+        if not domain or not service_name:
+            return
+        called_service = f"{domain}.{service_name}"
+
+        def _entity_ids(value: Any) -> Set[str]:
+            if isinstance(value, str):
+                return {item.strip().lower() for item in value.split(",") if item.strip()}
+            if isinstance(value, (list, tuple, set)):
+                return {item.strip().lower() for item in value if isinstance(item, str) and item.strip()}
+            return set()
+
+        service_data = event_data.get("service_data")
+        service_data = service_data if isinstance(service_data, dict) else {}
+        target = event_data.get("target")
+        target = target if isinstance(target, dict) else {}
+        called_entities = _entity_ids(service_data.get("entity_id")) | _entity_ids(target.get("entity_id"))
+        if not called_entities:
+            return
+
+        settings = root.get("settings_store")
+        configured = getattr(settings, "data", {}).get("guest_actions", {}) if settings else {}
+        if not isinstance(configured, dict):
+            return
+
+        action_labels = {
+            "gate_open": "Gate open requested",
+            "gate_hold_open": "Gate hold-open requested",
+            "pedestrian_open": "Pedestrian gate open requested",
+            "gate_close": "Gate close requested",
+        }
+        matched = []
+        for action, event_label in action_labels.items():
+            config = sanitize_guest_action_config(configured.get(action))
+            if not config or config.get("mode") != "service":
+                continue
+            configured_entity = str(config.get("entity_id") or "").strip().lower()
+            if not configured_entity or configured_entity not in called_entities:
+                continue
+            if str(config.get("service") or "").strip().lower() != called_service:
+                continue
+            matched.append((action, event_label, config))
+
+        if not matched:
+            return
+
+        user_id, user_name = _context_user_identity(hass, context)
+        timestamp = dt_util.now().replace(microsecond=0)
+        context_key = context_id or str(event_data.get("service_call_id") or "")
+        for action, event_label, config in matched:
+            entry_id = str(config.get("entry_id") or "")
+            bucket = root.get(entry_id)
+            coord = bucket.get("coordinator") if isinstance(bucket, dict) else None
+            device_name = str(getattr(coord, "device_name", "") or entry_id or "Akuvox device")
+            actor = user_name or "HA User"
+            event = {
+                "_source": "home_assistant_service",
+                "_category": "access",
+                "_device": device_name,
+                "_device_id": entry_id,
+                "_key": f"ha-service:{context_key}:{action}" if context_key else f"ha-service:{entry_id}:{action}:{timestamp.timestamp()}",
+                "entry_id": entry_id,
+                "timestamp": timestamp.isoformat(),
+                "DateTime": timestamp.isoformat(),
+                "Date": timestamp.date().isoformat(),
+                "Time": timestamp.strftime("%H:%M:%S"),
+                "Device": device_name,
+                "Event": f"{event_label} by {actor} via Home Assistant",
+                "Description": f"{event_label} by {actor} via Home Assistant",
+                "Type": "Home Assistant service call",
+                "AccessMethod": "Home Assistant",
+                "Result": "Service call requested",
+                "Status": "Service call requested",
+                "UserID": user_id,
+                "User": actor,
+                "UserName": actor,
+                "Name": actor,
+                "TriggeredBy": actor,
+                "GuestAction": action,
+            }
+            _ingest_history_event(hass, event)
+
+    return hass.bus.async_listen("call_service", _handle_service_call)
+
+
 async def _record_anpr_departure(
     hass: HomeAssistant,
     root: Dict[str, Any],
@@ -8737,6 +8849,11 @@ async def _execute_configured_guest_action(
             event_metadata=event_metadata,
         )
     domain, service_name = config["service"].split(".", 1)
+    context_id = str(getattr(context, "id", "") or "").strip()
+    if context_id:
+        suppressed = root.setdefault("_guest_action_service_contexts", {})
+        if isinstance(suppressed, dict):
+            suppressed[context_id] = time.monotonic() + 60
     await hass.services.async_call(
         domain,
         service_name,
