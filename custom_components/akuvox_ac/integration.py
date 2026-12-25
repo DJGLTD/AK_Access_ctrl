@@ -96,6 +96,7 @@ from .http import (
     FACE_FILE_EXTENSIONS,
     _maybe_migrate_component_folder,
     _linked_registry_user_for_ha_actor,
+    async_listen_for_home_assistant_gate_actions,
 )  # provides /api/akuvox_ac/ui/* + /api/AK_AC/* assets
 from .ha_id import (
     ha_id_from_int,
@@ -7788,6 +7789,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
         root["settings_store"] = settings
 
     settings_store = root.get("settings_store")
+    if "_ha_gate_action_listener_unsub" not in root:
+        try:
+            root["_ha_gate_action_listener_unsub"] = async_listen_for_home_assistant_gate_actions(hass)
+        except Exception as err:
+            _LOGGER.debug("Could not start Home Assistant gate action logging: %s", err)
 
     if "access_history_store" not in root:
         access_history_store = AkuvoxAccessHistoryStore(hass)
@@ -8862,6 +8868,12 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry):
             for value in root.values()
         )
         if not devices_remaining:
+            listener_unsub = root.pop("_ha_gate_action_listener_unsub", None)
+            if callable(listener_unsub):
+                try:
+                    listener_unsub()
+                except Exception as err:
+                    _LOGGER.debug("Failed to stop Home Assistant gate action logging: %s", err)
             # Drop stopped workers so a subsequent setup creates fresh timers.
             for key in ("sync_queue", "sync_manager", "hacs_auto_updater"):
                 worker = root.pop(key, None)
